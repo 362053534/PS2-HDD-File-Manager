@@ -375,6 +375,7 @@ jobs:
           python3 ps2-server/tests/test-iop-rx-observer.py
           python3 ps2-server/tests/test-rx-notification.py
           python3 ps2-server/tests/test-smap-observer.py
+          python3 ps2-server/tests/test-iop-stats.py
 
       - name: 登录 ghcr（镜像为私有时需要）
         uses: docker/login-action@v3

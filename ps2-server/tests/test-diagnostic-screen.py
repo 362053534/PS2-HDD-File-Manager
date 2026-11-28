@@ -37,6 +37,8 @@ cases={
 #include "data_io.h"
 volatile PfsnetDataIoTrace g_pfsnetDataIoTrace;
 void *_gp;
+static int requests;
+void apaDiagRequestIopStats(uint32_t at){g_apaDiag.iopStatsAt=at;requests++;}
 void apaDiagNetSnapshot(ApaDiagnostics *s){s->ioThreadId=8;s->sif0=0x100;s->outputThreadId=5;s->rxThreadId=7;s->outputHook=1;s->ipFound=1;s->address[0]=192;s->address[1]=168;s->address[2]=5;s->address[3]=3;}
 static ee_thread_t thread;
 static int enabled=1, result=512*1024, lines, createResult=4, startResult=0, deleted;
@@ -69,7 +71,7 @@ int main(void){
  createResult=4;startResult=-2;assert(apaDiagStart()==-2&&deleted==1);
  startResult=0;assert(apaDiagStart()==0);assert(thread.initial_priority==0x78&&thread.stack_size>=0x2000);
  if(!setjmp(done))thread.func(NULL);
- assert(lines==20&&strstr(screen,"DIAG-12 HB:1")&&strstr(screen,"5120/6144 MiB"));
+ assert(lines==20&&strstr(screen,"DIAG-13 HB:1")&&strstr(screen,"5120/6144 MiB"));
  assert(strstr(screen,"IOP valid:")&&strstr(screen,"IO tid:8")&&strstr(screen,"CORE tid:6")&&strstr(screen,"RX tid:7"));
  assert(strstr(screen,"IO:recv calls:1"));
  assert(strstr(screen,"RING pending:")&&strstr(screen,"BD:"));
@@ -86,6 +88,8 @@ int main(void){
 #include "data_io.h"
 volatile PfsnetDataIoTrace g_pfsnetDataIoTrace;
 void *_gp;
+static int requests;
+void apaDiagRequestIopStats(uint32_t at){g_apaDiag.iopStatsAt=at;requests++;}
 void apaDiagNetSnapshot(ApaDiagnostics *s){s->ioThreadId=8;s->sif0=0x100;s->outputThreadId=5;s->rxThreadId=7;s->outputHook=1;s->ipFound=1;s->address[0]=192;s->address[1]=168;s->address[2]=5;s->address[3]=3;}
 static ee_thread_t thread;
 static int enabled=1, result=512*1024, lines, createResult=4, startResult=0, deleted;
@@ -101,7 +105,7 @@ int StartThread(int id,void *arg){(void)id;(void)arg;return startResult;}
 int DeleteThread(int id){(void)id;deleted++;return 0;}
 uint64_t GetTimerSystemTime(void){
  if(snapshotMode){ticks++;lines=0;screen[0]=0;
-  if(ticks==13){g_apaDiag.smapRxFrames=0;g_apaDiag.smapMode=0;g_apaDiag.iopPending=0;g_apaDiag.iopAtRead=0;g_apaDiag.iopMismatch=0;g_apaDiag.sifKickAttempts=9;g_pfsnetDataIoTrace.phase=APA_DATA_DONE;g_apaDiag.active=0;g_apaDiag.recvStage=APA_IO_DONE;g_apaDiag.diskStage=APA_IO_DONE;}
+  if(ticks==13){g_apaDiag.iopStatsRequested=1;g_apaDiag.iopStatsCalls=1;g_apaDiag.iopStatsDone=1;g_apaDiag.iopRxFcs=57;g_apaDiag.smapRxFrames=0;g_apaDiag.smapMode=0;g_apaDiag.iopPending=0;g_apaDiag.iopAtRead=0;g_apaDiag.iopMismatch=0;g_apaDiag.sifKickAttempts=9;g_pfsnetDataIoTrace.phase=APA_DATA_DONE;g_apaDiag.active=0;g_apaDiag.recvStage=APA_IO_DONE;g_apaDiag.diskStage=APA_IO_DONE;}
   return 147456000ULL*ticks;
  }
  return 147456000ULL;
@@ -125,12 +129,14 @@ int main(void){
  createResult=4;startResult=-2;assert(apaDiagStart()==-2&&deleted==1);
  startResult=0;assert(apaDiagStart()==0);assert(thread.initial_priority==0x78&&thread.stack_size>=0x2000);
  if(!setjmp(done))thread.func(NULL);
- assert(lines==20&&strstr(screen,"DIAG-12 HB:1")&&strstr(screen,"5120/6144 MiB"));
+ assert(lines==20&&strstr(screen,"DIAG-13 HB:1")&&strstr(screen,"5120/6144 MiB"));
  assert(strstr(screen,"IOP valid:")&&strstr(screen,"IO tid:8")&&strstr(screen,"CORE tid:6")&&strstr(screen,"RX tid:7"));
  snapshotMode=1;
  if(!setjmp(done))thread.func(NULL);
  assert(lines==20&&strstr(screen,"PUT:0")&&strstr(screen,"SNAP @11s NET:error HDD:error")&&strstr(screen,"SNAP IO tid:8 state:4 wait:1"));
  assert(strstr(screen,"SNAP HW:1 F:10/2 Q:0020/007c C:00 M:18000000 IO:recv/123456"));
+ assert(requests==1);
+ assert(strstr(screen,"STAT @11s C:1/1 e:0 R:0/0 OV:0 FCS:57 AL:0"));
  assert(strstr(screen,"SIFkick:9")&&strstr(screen,"SNAP E:0 V:1 I:64 at:1518 M:64 S:00000100 K:7"));
  assert(strstr(screen,"RING pending:")&&strstr(screen,"BD:"));
  assert(enabled);puts("PASS: >4GiB progress, recv/write errors, monitor start failures, twenty bounded display rows; real IO ID and exact partial bytes");

@@ -144,18 +144,20 @@ static void diagThread(void *arg)
         lastRx = s.recvBytes; lastDisk = s.diskBytes; lastPkt = s.rxPackets;
         if (rxAge == 0 || diskAge == 0) stallArmed = 0;
         if (s.active && rxAge >= 10000 && diskAge >= 10000 && !stallArmed) {
+            apaDiagRequestIopStats(now/1000);
             held = s;
             heldData = data;
             heldUptime = now/1000;
             heldValid = stallArmed = captureStall = 1;
         }
         int savedX = scr_getX(), savedY = scr_getY();
-        diagLine(6, "DIAG-12 HB:%u up:%us PUT:%u banks:%u",
+        diagLine(6, "DIAG-13 HB:%u up:%us PUT:%u banks:%u",
                    ++beat, now/1000, s.active, s.banks);
         diagLine(7, "RX:%u age:%us SIF:%u stage:%s  ",
                    s.rxPackets, pktAge/1000, s.sifIrqs, rxName(s.rxStage));
-        diagLine(8, "pbuf:%u retry:%u clock:%u SIFkick:%u",
-                   s.pbufMisses, s.rxAllocRetries, s.clockCalls, s.sifKickAttempts);
+        diagLine(8, "pbuf:%u retry:%u SIFkick:%u LC:%u/%02x TX:%u/%u A:%u",
+                 s.pbufMisses, s.rxAllocRetries, s.sifKickAttempts,
+                 s.iopLink, s.iopMode, s.iopTxError, s.iopTxCollision, s.iopRxAlloc);
         diagLine(9, "SMAP V:%u F:%u/%u Q:%04x/%04x C:%02x/%02x M:%08x",
                  s.smapValid, s.smapRxFrames, s.smapTxFrames, s.smapIrq,
                  s.smapMask, s.smapRxCtrl, s.smapTxCtrl, s.smapMode);
@@ -171,8 +173,14 @@ static void diagThread(void *arg)
         diagLine(13, "IOP valid:%u busy:%u first:%d at:%u mismatch:%u",
                  s.iopValid, s.iopPending, (int)s.iopFirstPending,
                  s.iopAtRead, s.iopMismatch);
-        diagLine(14, "OUT hook:%u calls:%u done:%u queue:%u err:%d", s.outputHook,
-                 s.outputCalls, s.outputReturns, s.txQueueLen, (int)s.outputError);
+        if (s.iopStatsRequested)
+            diagLine(14, "STAT @%us C:%u/%u e:%d R:%u/%u OV:%u FCS:%u AL:%u",
+                     s.iopStatsAt, s.iopStatsCalls, s.iopStatsDone, (int)s.iopStatsResult,
+                     s.iopRxDrop, s.iopRxError, s.iopRxOverrun,
+                     s.iopRxFcs, s.iopRxAlign);
+        else
+            diagLine(14, "OUT hook:%u calls:%u done:%u queue:%u err:%d", s.outputHook,
+                     s.outputCalls, s.outputReturns, s.txQueueLen, (int)s.outputError);
         ioTid = s.ioThreadId > 0 ? s.ioThreadId : -1;
         rxTid = s.rxThreadId;
         threadLine(15, "IO", &ioTid, -1, &liveThreads[0]);
