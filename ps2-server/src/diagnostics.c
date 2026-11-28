@@ -150,14 +150,15 @@ static void diagThread(void *arg)
             heldValid = stallArmed = captureStall = 1;
         }
         int savedX = scr_getX(), savedY = scr_getY();
-        diagLine(6, "DIAG-11 HB:%u up:%us PUT:%u banks:%u",
+        diagLine(6, "DIAG-12 HB:%u up:%us PUT:%u banks:%u",
                    ++beat, now/1000, s.active, s.banks);
         diagLine(7, "RX:%u age:%us SIF:%u stage:%s  ",
                    s.rxPackets, pktAge/1000, s.sifIrqs, rxName(s.rxStage));
         diagLine(8, "pbuf:%u retry:%u clock:%u SIFkick:%u",
                    s.pbufMisses, s.rxAllocRetries, s.clockCalls, s.sifKickAttempts);
-        diagLine(9, "msg:%u/1024 peak:%u calls:%u waiting:%u",
-                   s.msgUsed, s.msgPeak, s.msgWaits, s.msgWaiting);
+        diagLine(9, "SMAP V:%u F:%u/%u Q:%04x/%04x C:%02x/%02x M:%08x",
+                 s.smapValid, s.smapRxFrames, s.smapTxFrames, s.smapIrq,
+                 s.smapMask, s.smapRxCtrl, s.smapTxCtrl, s.smapMode);
         diagLine(10, "NET:%u/%u MiB age:%us %s err:%d   ",
                    (unsigned)(s.recvBytes>>20), (unsigned)(s.totalBytes>>20),
                    rxAge/1000, ioName(s.recvStage), (int)s.recvError);
@@ -184,9 +185,10 @@ static void diagThread(void *arg)
         if (heldValid) {
             diagLine(18, "SNAP @%us NET:%s HDD:%s RX:%s", heldUptime,
                      ioName(held.recvStage), ioName(held.diskStage), rxName(held.rxStage));
-            diagLine(19, "SNAP IO:%s calls:%u yield:%u n:%d e:%d bytes:%u",
-                     dataName(heldData.phase), heldData.calls, heldData.yields,
-                     (int)heldData.lastResult, (int)heldData.lastError, heldData.moved);
+            diagLine(19, "SNAP HW:%u F:%u/%u Q:%04x/%04x C:%02x M:%08x IO:%s/%u",
+                     held.smapValid, held.smapRxFrames, held.smapTxFrames,
+                     held.smapIrq, held.smapMask, held.smapRxCtrl, held.smapMode,
+                     dataName(heldData.phase), heldData.moved);
             diagLine(20, "SNAP E:%u V:%u I:%u at:%u M:%u S:%08x K:%u",
                      held.rxPending, held.iopValid, held.iopPending, held.iopAtRead,
                      held.iopMismatch, (unsigned)held.sif0, held.sifKickAttempts);

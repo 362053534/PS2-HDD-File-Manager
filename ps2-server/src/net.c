@@ -16,6 +16,7 @@
 #include <debug.h>
 #include <netman.h>
 #include <netman_rpc.h>
+#include <smapregs.h>
 #include <ps2ip.h>
 
 #include "pfsnet.h"
@@ -516,6 +517,35 @@ static void pfsnetObserveIopRx(ApaDiagnostics *s)
 }
 /* IOP_RX_OBSERVE_END */
 
+/* SMAP_OBSERVE_BEGIN */
+/* Owner SDK speedregs.h exposes the EE DEV9 window (SPD_REGBASE 0xb4000000).
+ * Only passive status/control reads: NEVER FIFO_DATA, INTR_CLR, frame INC/DEC,
+ * PHY transactions or BD registers (SMAP documents a BD access hardware bug).
+ * Caller has interrupts disabled; mode transitions preserve that state.
+ * These fields are not atomic across hardware updates and do not measure PHY
+ * carrier or IOP scheduler liveness. A single empty FIFO is not a verdict. */
+static void pfsnetObserveSmap(ApaDiagnostics *s)
+{
+    USE_SPD_REGS;
+    USE_SMAP_REGS;
+    USE_SMAP_EMAC3_REGS;
+    s->smapValid = s->smapRxFrames = s->smapTxFrames = 0;
+    s->smapIrq = s->smapMask = s->smapRxCtrl = s->smapTxCtrl = s->smapMode = 0;
+    if (!g_nmIsInitialized)
+        return;
+    ee_kmode_enter();
+    s->smapRxFrames = SMAP_REG8(SMAP_R_RXFIFO_FRAME_CNT);
+    s->smapTxFrames = SMAP_REG8(SMAP_R_TXFIFO_FRAME_CNT);
+    s->smapRxCtrl = SMAP_REG8(SMAP_R_RXFIFO_CTRL);
+    s->smapTxCtrl = SMAP_REG8(SMAP_R_TXFIFO_CTRL);
+    s->smapIrq = SPD_REG16(SPD_R_INTR_STAT);
+    s->smapMask = SPD_REG16(SPD_R_INTR_MASK);
+    s->smapMode = SMAP_EMAC3_GET(SMAP_R_EMAC3_MODE0);
+    ee_kmode_exit();
+    s->smapValid = 1;
+}
+/* SMAP_OBSERVE_END */
+
 /* EE-local and bounded IOP RAM reads; caller disables interrupts briefly.
  * Do not query NETMAN via IOP RPC here: that could hang the monitor too. */
 void apaDiagNetSnapshot(ApaDiagnostics *s)
@@ -529,6 +559,7 @@ void apaDiagNetSnapshot(ApaDiagnostics *s)
     s->rxPending = 0;
     apaDiagOutputSnapshot(s);
     pfsnetObserveIopRx(s);
+    pfsnetObserveSmap(s);
     s->rxBusy = g_nmIsProcessingRx;
     s->cmdSize = header != NULL ? header->psize : 0;
     {

@@ -17,6 +17,8 @@ typedef struct ApaDiagnostics {
     uint32_t outputCalls, outputReturns, outputErrors, outputHook, txQueueLen;
     uint32_t rxPending, rxFirstPending, socketTimeoutMask, interfaceFlags, netmanLink;
     uint32_t iopValid, iopPending, iopFirstPending, iopAtRead, iopMismatch;
+    uint32_t smapValid, smapRxFrames, smapTxFrames, smapIrq, smapMask;
+    uint32_t smapRxCtrl, smapTxCtrl, smapMode;
     int32_t outputError, outputThreadId, rxThreadId, ioThreadId;
     uint32_t ipFound, dhcpEnabled, dhcpState;
     uint8_t address[4];
