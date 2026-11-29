@@ -103,8 +103,15 @@ final class CoreTests: CheckSuite {
             XCTAssertEqual(try self.request(peer).0,0x34); try self.reply(peer)
         }
         let client = try NetworkStorage(host:"127.0.0.1",port:port,cancel:Cancellation())
-        try client.upload(input,parent:"/DVD",overwrite:false,cancel:Cancellation()) { _,_ in }
-        try client.download(Entry("游戏.iso",directory:false,size:UInt64(bytes.count)),parent:"/DVD",to:output,cancel:Cancellation()) { _,_ in }
+        var uploadOption: Int32?, downloadOption: Int32?
+        try client.upload(input,parent:"/DVD",overwrite:false,cancel:Cancellation()) { _,_ in
+            if uploadOption == nil { uploadOption = try? self.acceptedDataBlackholeOption() }
+        }
+        try client.download(Entry("游戏.iso",directory:false,size:UInt64(bytes.count)),parent:"/DVD",to:output,cancel:Cancellation()) { _,_ in
+            if downloadOption == nil { downloadOption = try? self.acceptedDataBlackholeOption() }
+        }
+        print("SOCKET_POLICY upload=\(String(describing:uploadOption)) download=\(String(describing:downloadOption))")
+        XCTAssertEqual(uploadOption,Int32(1)); XCTAssertEqual(downloadOption,Int32(0))
         XCTAssertEqual(try Data(contentsOf:output),bytes)
         client.disconnect(); wait(for:[done],timeout:10)
     }

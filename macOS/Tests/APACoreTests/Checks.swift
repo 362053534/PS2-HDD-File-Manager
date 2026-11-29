@@ -45,6 +45,8 @@ class CheckSuite {
             ("APA checksum cycle and bounds",tests.testAPAChecksumCycleAndBoundsAreRejected),
             ("Fragmented RPC and invalid count",tests.testFragmentedControlAndMalformedDirectoryCount),
             ("Binary PUT/GET and commit ordering",tests.testUploadDownloadBinaryIntegrityAndCommitOrdering),
+            ("Upload worker memory stays bounded",tests.testUploadMemoryIsBoundedOnLongRunningWorker),
+            ("Unsupported upload policy reports failure",tests.testUnsupportedUploadPolicyIsExplicitFailure),
             ("Cancel RST then ABORT then next RPC",tests.testCancelledUploadResetsDataBeforeAbortAndKeepsControlUsable),
             ("Failed GET preserves destination",tests.testFailedDownloadPreservesExistingDestination),
             ("Resume after data reset",tests.testResumeUsesServerOffsetAfterDataReset),

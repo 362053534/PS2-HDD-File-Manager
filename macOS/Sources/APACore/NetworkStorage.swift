@@ -141,18 +141,22 @@ public final class NetworkStorage: Storage {
             sent = offset
             log?("PUT_BEGIN 已确认，续传起点 \(offset)/\(total) 字节；等待 PS2 回连 TCP 45062")
             phase = "等待 PS2 回连数据口 45062"
-            data = try listener.accept(peer:host,cancel:cancel)
+            data = try listener.acceptUpload(peer:host,cancel:cancel)
+            log?("上传数据连接已启用 TCP 稳定性设置")
             phase = "发送文件数据"
             log?("数据通道已连接，开始发送文件数据")
             var nextReport = Date().addingTimeInterval(15)
             progress(sent,total)
             while sent < total {
-                try cancel.check()
-                guard let b = try file.read(upToCount:Int(min(512*1024,total-sent))), !b.isEmpty else { throw APAError.message("本地文件提前结束") }
-                try data!.write(b,cancel:cancel); sent += UInt64(b.count); progress(sent,total)
-                if Date() >= nextReport {
-                    log?("上传“\(local.lastPathComponent)”第 \(attempt+1)/3 次：客户端已发送 \(sent)/\(total) 字节")
-                    nextReport = Date().addingTimeInterval(15)
+                // FileHandle 的桥接数据需按块释放，避免长时间工作队列保留整批文件。
+                try autoreleasepool {
+                    try cancel.check()
+                    guard let b = try file.read(upToCount:Int(min(512*1024,total-sent))), !b.isEmpty else { throw APAError.message("本地文件提前结束") }
+                    try data!.write(b,cancel:cancel); sent += UInt64(b.count); progress(sent,total)
+                    if Date() >= nextReport {
+                        log?("上传“\(local.lastPathComponent)”第 \(attempt+1)/3 次：客户端已发送 \(sent)/\(total) 字节")
+                        nextReport = Date().addingTimeInterval(15)
+                    }
                 }
             }
             _ = shutdown(data!.fd,SHUT_WR); data?.close(); data = nil

@@ -70,6 +70,39 @@ final class TCPSocket {
             s.close()
         }
     }
+    // 只用于客户端向 PS2 发送文件的数据连接；下载、控制口及监听 socket 保持默认。
+    func acceptUpload(peer host: String, cancel: Cancellation?) throws -> TCPSocket {
+        let data = try accept(peer:host,cancel:cancel)
+        do {
+            try data.prepareForUpload()
+            return data
+        } catch {
+            data.close(reset:true)
+            throw error
+        }
+    }
+    func prepareForUpload() throws {
+        // Apple XNU 私有 TCP_DISABLE_BLACKHOLE_DETECTION；并非公开稳定 API。
+        // https://github.com/apple-oss-distributions/xnu/blob/main/bsd/netinet/tcp_usrreq.c
+        // 仅禁用此连接的黑洞探测 MSS 降档，保留正常 MSS 协商与 TCP 重传。
+        // 运行时必须验证；不支持时明确报错，不能静默继续或修改全局 sysctl。
+        let option: Int32 = 0x209
+        var enabled: Int32 = 1
+        let expectedSize = socklen_t(MemoryLayout.size(ofValue:enabled))
+        guard setsockopt(fd,IPPROTO_TCP,option,&enabled,expectedSize) == 0 else {
+            let code = errno
+            throw APAError.message("无法启用上传连接的 TCP 稳定性设置：\(String(cString:strerror(code)))（\(code)）；当前系统可能不支持此设置")
+        }
+        var observed: Int32 = 0
+        var size = expectedSize
+        guard getsockopt(fd,IPPROTO_TCP,option,&observed,&size) == 0 else {
+            let code = errno
+            throw APAError.message("无法核验上传连接的 TCP 稳定性设置：\(String(cString:strerror(code)))（\(code)）")
+        }
+        guard size == expectedSize, observed == 1 else {
+            throw APAError.message("上传连接的 TCP 稳定性设置未生效，已停止发送文件")
+        }
+    }
     func write(_ data: Data, cancel: Cancellation?, timeout: TimeInterval = 120) throws {
         try data.withUnsafeBytes { raw in
             var offset = 0; var deadline = Date().addingTimeInterval(timeout)
