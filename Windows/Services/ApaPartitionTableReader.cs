@@ -3,7 +3,12 @@ using System.Text;
 
 namespace PfsExplorerLite.Services;
 
-internal sealed record ApaPartitionTable(long TotalBytes, long FreeBytes, IReadOnlyList<ApaPartitionInfo> Partitions);
+internal sealed record ApaPartitionTable(long TotalBytes, long FreeBytes, IReadOnlyList<ApaPartitionInfo> Partitions)
+{
+    // HDL type 0x1337 and subpartitions must never be probed with PFS mounts.
+    public IReadOnlyList<ApaPartitionInfo> BrowsablePfsPartitions =>
+        Partitions.Where(part => !part.IsSubPartition && part.Type == 0x0100).ToList();
+}
 
 internal sealed record ApaPartitionInfo(
     string Name,
@@ -129,7 +134,7 @@ internal sealed class ApaPartitionTableReader
                 throw new InvalidDataException("APA 分区表校验和无效，已拒绝写入。");
 
             var next = BinaryPrimitives.ReadUInt32LittleEndian(buffer.AsSpan(8, 4));
-            var name = ReadAsciiZ(buffer.AsSpan(16, 32));
+            var name = ReadWireZ(buffer.AsSpan(16, 32));
             var start = BinaryPrimitives.ReadUInt32LittleEndian(buffer.AsSpan(64, 4));
             var length = BinaryPrimitives.ReadUInt32LittleEndian(buffer.AsSpan(68, 4));
             var type = BinaryPrimitives.ReadUInt16LittleEndian(buffer.AsSpan(72, 2));
@@ -183,10 +188,10 @@ internal sealed class ApaPartitionTableReader
         throw new InvalidDataException("APA 分区表链无效或过长，已拒绝写入。");
     }
 
-    private static string ReadAsciiZ(ReadOnlySpan<byte> value)
+    private static string ReadWireZ(ReadOnlySpan<byte> value)
     {
         var length = value.IndexOf((byte)0);
-        return Encoding.ASCII.GetString(length < 0 ? value : value[..length]);
+        return Encoding.Latin1.GetString(length < 0 ? value : value[..length]);
     }
 
     private static bool HasValidChecksum(ReadOnlySpan<byte> header)

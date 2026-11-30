@@ -54,5 +54,6 @@ var genericErr = PfsNetProtocol.FormatCommandError(PfsNetProtocol.CmdPing, PfsNe
 Expect(genericErr.Contains("result=-9", StringComparison.Ordinal), "generic PfsNet errors still include result code");
 
 AllocationChecks.Run(Expect);
+ConnectionChecks.Run(Expect);
 
 Environment.Exit(failed);

@@ -21,6 +21,10 @@ internal sealed class MainForm : Form
     private readonly ApaSpaceReader _apaSpaceReader;
     private readonly ApaPartitionTableReader _apaPartitionTableReader;
     private readonly PfsSpaceReader _pfsSpaceReader;
+    // Display snapshots only; destructive-operation preflight never uses these.
+    private readonly Dictionary<string, ApaPartitionTable> _browseLayouts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, IReadOnlyList<PfsNetPartitionInfo>> _networkBrowsePartitions = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (ulong TotalBytes, ulong FreeBytes)> _browseNetworkCapacity = new(StringComparer.OrdinalIgnoreCase);
     private readonly ComboBox _deviceCombo = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 549 };
     private readonly Button _refreshDisksButton = new() { Text = "刷新", AutoSize = true, Margin = new Padding(4) };
     private readonly TextBox _pathBox = new() { ReadOnly = true, Width = 510, Text = "/" };
@@ -420,6 +424,10 @@ internal sealed class MainForm : Form
 
     private async Task<ApaPartitionTable> ReadApaLayoutAsync(string device, CancellationToken cancellationToken)
     {
+        // Invalidate display snapshots before a mutation attempt, including failures.
+        _browseLayouts.Remove(device);
+        _networkBrowsePartitions.Remove(device);
+        _browseNetworkCapacity.Remove(device);
         if (!PfsNetProtocol.IsNetworkDevice(device))
             return await _apaPartitionTableReader.ReadAsync(device, cancellationToken);
 
@@ -1045,41 +1053,52 @@ internal sealed class MainForm : Form
 
         _deviceCombo.SelectedIndex = Math.Min(index, _deviceCombo.Items.Count - 1);
     }
-    private async Task LoadPartitionsAsync()
+    private async Task LoadPartitionsAsync(bool forceRefresh = true)
     {
         if (!TryGetDevice(out var device)) return;
         await RunBusyAsync("正在读取分区表…", async () =>
         {
             IReadOnlyList<string> partitions;
             Dictionary<string, ulong>? netSizes = null;
+            if (forceRefresh)
+            {
+                _browseLayouts.Remove(device);
+                _networkBrowsePartitions.Remove(device);
+                _browseNetworkCapacity.Remove(device);
+            }
             if (PfsNetProtocol.IsNetworkDevice(device))
             {
                 try { await _pfsNet.UmountAsync(CancellationToken.None); } catch { }
-                var infos = await _pfsNet.ListPartitionsAsync(
-                    _showSystemPartitionsCheckBox.Checked,
-                    CancellationToken.None);
+                if (!_networkBrowsePartitions.TryGetValue(device, out var infos))
+                {
+                    infos = await _pfsNet.ListPartitionsAsync(includeSystem: true, CancellationToken.None);
+                    _networkBrowsePartitions[device] = infos;
+                }
                 partitions = infos
                     .Where(p => p.IsPfs)
                     .Select(p => p.Name)
                     .Where(name => _showSystemPartitionsCheckBox.Checked || !IsProtectedPartitionName(name))
                     .ToList();
-                netSizes = infos
-                    .Where(p => p.IsPfs)
-                    .ToDictionary(p => p.Name, p => p.TotalBytes, StringComparer.OrdinalIgnoreCase);
+                // LIST_PARTITIONS on existing ELF reports main extent sizes only.
+                // Do not display those as the exact partition capacity.
                 AppendLog($"PfsNet 分区列表：{partitions.Count} 个可浏览项。");
             }
             else
             {
-                var result = await _pfs.ListPartitionsAsync(device, CancellationToken.None);
-                AppendResult(result);
-                var apaPartitions = PfsShellClient.ParsePartitionNames(result.StandardOutput);
-                partitions = await _pfs.FilterBrowsablePfsPartitionsAsync(device, apaPartitions, CancellationToken.None);
+                if (!_browseLayouts.TryGetValue(device, out var layout))
+                {
+                    layout = await _apaPartitionTableReader.ReadAsync(device, CancellationToken.None);
+                    _browseLayouts[device] = layout;
+                }
+                var pfs = layout.BrowsablePfsPartitions;
+                partitions = pfs.Select(part => part.Name).ToList();
+                netSizes = pfs.ToDictionary(part => part.Name, part => (ulong)part.TotalBytes, StringComparer.OrdinalIgnoreCase);
+                AppendLog($"APA 扫描完成：{layout.Partitions.Count} 个分区头，{pfs.Count} 个 PFS 主分区；已跳过 HDL 挂载探测。");
                 if (!_showSystemPartitionsCheckBox.Checked)
                     partitions = partitions.Where(name => !IsProtectedPartitionName(name)).ToList();
             }
 
             _activePartition = null;
-            await UpdateDiskSpaceAsync(device, null);
             _currentPath = "/";
             _entries.BeginUpdate();
             _entries.Items.Clear();
@@ -1094,7 +1113,7 @@ internal sealed class MainForm : Form
                     sizeHint = $" · {FormatCapacity((long)Math.Min(totalBytes, long.MaxValue))}";
                 }
 
-                var item = new ListViewItem(partition)
+                var item = new ListViewItem(PfsNameEncoding.ToDisplay(partition))
                 {
                     Tag = new PfsEntry(partition, true, isSystem ? "系统保留分区；可浏览读写，禁止删除/重命名分区" : "可操作的 PFS 分区；双击查看")
                 };
@@ -1109,6 +1128,9 @@ internal sealed class MainForm : Form
             AppendLog(partitions.Count > 0
                 ? $"识别到 {partitions.Count} 个可浏览 PFS 分区。双击分区开始浏览。"
                 : "未找到可浏览的 PFS 分区。请查看诊断输出。");
+            // Paint the list before any separate server free-space traversal.
+            await Task.Yield();
+            await UpdateDiskSpaceAsync(device, null);
         });
     }
 
@@ -1149,7 +1171,7 @@ internal sealed class MainForm : Form
 
         // 仅在分区列表视图下刷新；若正在普通分区内浏览则无需重载目录。
         if (_activePartition is null && _deviceCombo.SelectedItem is DeviceItem { Path.Length: > 0 })
-            await LoadPartitionsAsync();
+            await LoadPartitionsAsync(forceRefresh: false);
     }
 
     private async Task RefreshDirectoryAsync()
@@ -1222,7 +1244,7 @@ internal sealed class MainForm : Form
                 try { await _pfsNet.UmountAsync(CancellationToken.None); } catch { }
             }
 
-            await LoadPartitionsAsync();
+            await LoadPartitionsAsync(forceRefresh: false);
             return;
         }
         parts.RemoveAt(parts.Count - 1);
@@ -2296,7 +2318,12 @@ internal sealed class MainForm : Form
         {
             if (PfsNetProtocol.IsNetworkDevice(device))
             {
-                var apa = await _pfsNet.GetApaFreeAsync(CancellationToken.None);
+                if (!_browseNetworkCapacity.TryGetValue(device, out var apa))
+                {
+                    var networkSpace = await _pfsNet.GetApaFreeAsync(CancellationToken.None);
+                    apa = (networkSpace.TotalBytes, networkSpace.FreeBytes);
+                    _browseNetworkCapacity[device] = apa;
+                }
                 var label = $"硬盘总计：{FormatCapacity((long)Math.Min(apa.TotalBytes, long.MaxValue))}　未分配：{FormatCapacity((long)Math.Min(apa.FreeBytes, long.MaxValue))}";
                 if (string.IsNullOrWhiteSpace(partition))
                 {
@@ -2323,7 +2350,11 @@ internal sealed class MainForm : Form
                 return;
             }
 
-            var layout = await _apaPartitionTableReader.ReadAsync(device, CancellationToken.None);
+            if (!_browseLayouts.TryGetValue(device, out var layout))
+            {
+                layout = await _apaPartitionTableReader.ReadAsync(device, CancellationToken.None);
+                _browseLayouts[device] = layout;
+            }
             var localLabel = $"硬盘总计：{FormatCapacity(layout.TotalBytes)}　未分配：{FormatCapacity(layout.FreeBytes)}";
             if (string.IsNullOrWhiteSpace(partition))
             {

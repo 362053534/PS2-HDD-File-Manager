@@ -61,6 +61,29 @@ public final class NetworkStorage: Storage {
     }
     public func mount(_ name: String, _ cancel: Cancellation) throws { try rpc(3,Wire.strings(name),cancel); mounted = name }
     public func unmount(_ cancel: Cancellation) throws { try rpc(4,Data(),cancel); mounted = nil }
+    public func overview(_ cancel: Cancellation, progress: ((DiskOverview)->Void)? = nil) throws -> DiskOverview {
+        var flags = Wire(); flags.put(UInt32(1)) // Include system PFS; filter locally without rescanning.
+        var response = Wire(try rpc(0x10,flags.bytes,cancel))
+        let count = try response.count(minimumEntryBytes:11)
+        var entries = [Entry](), names = Set<String>()
+        for _ in 0..<count {
+            let name = try response.string(); try Names.component(name,maxBytes:32)
+            let kind = try response.get(UInt8.self)
+            _ = try response.get(UInt64.self) // Old ELF reports main extent only, not exact PFS total.
+            if kind & 2 != 0 {
+                guard names.insert(name).inserted else { throw APAError.message("分区列表包含重复名称") }
+                entries.append(Entry(name,directory:true,details:"分区容量在打开后读取"))
+            }
+        }
+        try response.finish()
+        progress?(DiskOverview(entries:entries)) // Publish before the slower HDD free-space traversal.
+        log?("已读取 \(entries.count) 个 PFS 分区，正在统计硬盘容量")
+        var capacity = Wire(try rpc(0x11,Data(),cancel))
+        let total = try capacity.get(UInt64.self), free = try capacity.get(UInt64.self)
+        try capacity.finish()
+        guard total >= 1024, free <= total else { throw APAError.message("无效 APA 容量响应") }
+        return DiskOverview(entries:entries,total:total,free:free)
+    }
     public func layout(_ cancel: Cancellation) throws -> Layout {
         try require(4)
         var w = Wire(try rpc(0x11,Data(),cancel)); let total = try w.get(UInt64.self)

@@ -31,8 +31,9 @@ final class AppModel: ObservableObject {
     private var storage: Storage?
     private var backends = [String:Storage]()
     private var cachedLayout: Layout?
-    private var diskTotal: UInt64 = 0
-    private var diskFree: UInt64 = 0
+    private var diskTotal: UInt64?
+    private var diskFree: UInt64?
+    private var cachedOverview: DiskOverview?
     private var transferExpected: UInt64 = 0
     private var transferFiles = 0
     private var fileIndex = 0
@@ -49,7 +50,7 @@ final class AppModel: ObservableObject {
         log += "[\(Date().formatted(date:.omitted,time:.standard))] \(text)\n"
         if log.count > 60000 { log = String(log.suffix(50000)) }
     }
-    func operation(_ title: String, transfer: Bool = false, _ work: @escaping (Cancellation) throws -> Void) {
+    func operation(_ title: String, transfer: Bool = false, afterSuccess: (() -> Void)? = nil, _ work: @escaping (Cancellation) throws -> Void) {
         guard !busy else { return }
         busy = true; cancelling = false; self.transfer = transfer; speed = ""; transferExpected = 0; transferFiles = 0; fileIndex = 0; transferred = 0; lastFileDone = 0; status = title; fraction = 0; token = Cancellation(); started = Date()
         let current = token
@@ -64,7 +65,7 @@ final class AppModel: ObservableObject {
                 if let text = errorText {
                     self.status = text; self.append(text)
                     if !current.isCancelled { self.failure = text }
-                } else { self.status = "操作完成"; self.append("操作完成") }
+                } else { self.status = "操作完成"; self.append("操作完成"); afterSuccess?() }
                 self.nextPromise()
             }
         }
@@ -77,19 +78,26 @@ final class AppModel: ObservableObject {
     private func backend() throws -> Storage {
         guard let storage else { throw APAError.message("请先连接 PS2 或打开本地硬盘") }; return storage
     }
-    private func publish(_ entries: [Entry], partition: String?, path: String, space: Space) {
+    private func publish(_ entries: [Entry], partition: String?, path: String, space: Space?) {
         let total = diskTotal, free = diskFree
         DispatchQueue.main.async {
             self.entries = entries.sorted { a,b in a.directory == b.directory ? a.name.localizedStandardCompare(b.name) == .orderedAscending : a.directory }
             self.partition = partition; self.path = path; self.selected = []
-            self.capacity = "硬盘总计：\(Self.bytes(total))　未分配：\(Self.bytes(free))　当前分区：\(partition == nil ? "—" : Self.bytes(space.total))　当前分区剩余：\(partition == nil ? "—" : Self.bytes(space.free))"
+            self.capacity = "硬盘总计：\(total.map(Self.bytes) ?? "正在读取…")　未分配：\(free.map(Self.bytes) ?? "正在读取…")　当前分区：\(partition == nil ? "—" : space.map { Self.bytes($0.total) } ?? "—")　当前分区剩余：\(partition == nil ? "—" : space.map { Self.bytes($0.free) } ?? "—")"
         }
     }
-    private func showPartitions(_ c: Cancellation) throws {
-        let s = try backend(); try s.unmount(c); let layout = try s.layout(c)
-        diskTotal = layout.total; diskFree = layout.free
-        DispatchQueue.main.async { self.cachedLayout = layout }
-        publish(layout.browsable.filter { self.showSystem || !BrowserPolicy.protected($0.name) },partition:nil,path:"/",space:Space(total:layout.total,free:layout.free))
+    private func publishOverview(_ overview: DiskOverview) {
+        diskTotal = overview.total; diskFree = overview.free
+        DispatchQueue.main.async { self.cachedLayout = overview.validatedLayout }
+        publish(overview.entries.filter { self.showSystem || !BrowserPolicy.protected($0.name) },partition:nil,path:"/",space:nil)
+    }
+    private func showPartitions(_ c: Cancellation, refresh: Bool = true) throws {
+        let s = try backend(); try s.unmount(c)
+        if !refresh, let overview = cachedOverview { publishOverview(overview); return }
+        cachedOverview = nil
+        let overview = try s.overview(c,progress:{ self.publishOverview($0) })
+        cachedOverview = overview
+        publishOverview(overview)
     }
     private func showDirectory(_ part: String, _ path: String, _ c: Cancellation) throws {
         let s = try backend(); try s.mount(part,c)
@@ -107,7 +115,7 @@ final class AppModel: ObservableObject {
             try c.check()
             DispatchQueue.main.async { self.append("原来源卸载失败，切换来源后请重新连接：\(error.localizedDescription)") }
         }
-        storage = next; backends[choice.id] = next
+        storage = next; backends[choice.id] = next; cachedOverview = nil
         DispatchQueue.main.async {
             if !self.sources.contains(where: { $0.id == choice.id }) { self.sources.append(choice) }
             self.sourceID = choice.id; self.source = choice.display; self.cachedLayout = nil
@@ -217,7 +225,7 @@ final class AppModel: ObservableObject {
         guard !busy else { return }
         if value && !confirm("显示系统分区", "即将显示系统保留分区（如 __system、__common 等）。\n\n确认后可以浏览并自由读写这些分区内的文件，但禁止删除或重命名系统分区本身。\n误操作可能导致 PS2 无法正常启动。\n\n是否继续？") { return }
         showSystem = value
-        if hasSource && partition == nil { refresh() }
+        if hasSource && partition == nil { operation("更新分区显示") { c in try self.showPartitions(c,refresh:false) } }
     }
     func refresh() {
         guard hasSource, !busy else { return }
@@ -239,7 +247,7 @@ final class AppModel: ObservableObject {
         guard let p = partition else { return }
         let current = path
         operation("返回上级") { c in
-            if current == "/" { try self.showPartitions(c) }
+            if current == "/" { try self.showPartitions(c,refresh:false) }
             else { let parent = (current as NSString).deletingLastPathComponent; try self.showDirectory(p,parent.isEmpty ? "/" : parent,c) }
         }
     }
@@ -276,16 +284,26 @@ final class AppModel: ObservableObject {
         operation("正在重命名…") { c in
             try Names.component(newName); let s = try self.backend()
             if let p { try s.mount(p,c); try s.mutate(0x24,[folder,name,newName],c); try self.showDirectory(p,folder,c) }
-            else { try PartitionOperations.apply(0x52,values:[name,newName],storage:s,cancel:c); try self.showPartitions(c) }
+            else { self.cachedOverview = nil; try PartitionOperations.apply(0x52,values:[name,newName],storage:s,cancel:c); try self.showPartitions(c) }
         }
     }
     func createPartition() {
+        guard !busy, hasSource, partition == nil else { return }
+        // Overview caches are display-only. Fetch a fresh validated layout even
+        // before presenting the size form; apply() independently rechecks it.
+        operation("正在校验创建分区所需的完整布局…",afterSuccess:{ self.presentCreatePartition() }) { c in
+            let layout = try self.backend().layout(c)
+            self.diskTotal = layout.total; self.diskFree = layout.free
+            DispatchQueue.main.async { self.cachedLayout = layout }
+        }
+    }
+    private func presentCreatePartition() {
         guard !busy, hasSource, partition == nil else { return }
         guard let layout = cachedLayout else { failure = "请先刷新分区表。"; return }
         let maximum: UInt64
         do { maximum = try ApaAllocation.maximum(layout) } catch { failure = error.localizedDescription; return }
         guard maximum > 0 else { failure = "当前布局没有可完整创建 PFS 分区的空间。"; return }
-        guard let (name,size) = NativeDialogs.createPartition(free:diskFree,maximum:maximum) else { return }
+        guard let (name,size) = NativeDialogs.createPartition(free:layout.free,maximum:maximum) else { return }
         do {
             try Names.partition(name)
             guard !layout.partitions.contains(where: { $0.isMain && $0.name.caseInsensitiveCompare(name) == .orderedSame }) else {
@@ -293,11 +311,12 @@ final class AppModel: ObservableObject {
             }
             guard !BrowserPolicy.protected(name) else { throw APAError.message("不能使用系统保留分区名") }
             let bytes = try Names.size(size)
-            guard bytes <= diskFree else { throw APAError.message("APA 未分配空间不足。未执行任何写入。") }
+            guard bytes <= layout.free else { throw APAError.message("APA 未分配空间不足。未执行任何写入。") }
             try ApaAllocation.requireComplete(layout,bytes:bytes)
             guard NativeDialogs.confirmPartition(source:source,name:name,bytes:bytes) else { return }
         } catch { failure = error.localizedDescription; return }
         operation("创建分区 \(name)") { c in
+            self.cachedOverview = nil
             try PartitionOperations.apply(0x50,values:[name,size],storage:self.backend(),cancel:c); try self.showPartitions(c)
         }
     }
@@ -305,7 +324,7 @@ final class AppModel: ObservableObject {
         let items = entries.filter { selected.contains($0.name) }, p = partition, folder = path
         guard !busy, !items.isEmpty, p != nil || (items.count == 1 && !BrowserPolicy.protected(items[0].name)) else { return }
         if p == nil {
-            guard confirm("第一次确认：删除 PFS 分区", "将永久删除 PFS 分区“\(items[0].name)”（\(Self.bytes(items[0].size))）及其全部文件。\n\n来源：\(source)\n\n此操作会修改 APA 分区表，删除后无法恢复。确定继续？"),
+            guard confirm("第一次确认：删除 PFS 分区", "将永久删除 PFS 分区“\(items[0].name)”（\(items[0].size > 0 ? Self.bytes(items[0].size) : "容量以完整布局校验为准")）及其全部文件。\n\n来源：\(source)\n\n此操作会修改 APA 分区表，删除后无法恢复。确定继续？"),
                   confirm("第二次确认：永久删除", "最后确认：立即删除“\(items[0].name)”？\n\n程序将在删除后重新校验 APA 分区表。") else { return }
         } else if !confirm("删除", "确定要删除选中的 \(items.count) 个项目吗？\n"+items.map(\.name).joined(separator:"\n")+"\n目录将递归删除，此操作无法撤销。") { return }
         operation("删除所选项目") { c in
@@ -315,6 +334,7 @@ final class AppModel: ObservableObject {
                 for e in items { try self.delete(e,parent:folder,storage:s,cancel:c,depth:0) }
                 try self.showDirectory(p,folder,c)
             } else {
+                self.cachedOverview = nil
                 for e in items { try PartitionOperations.apply(0x51,values:[e.name],storage:s,cancel:c) }
                 try self.showPartitions(c)
             }

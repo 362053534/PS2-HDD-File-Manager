@@ -54,7 +54,17 @@ public final class LocalStorage: Storage {
             guard values.isRegularFile == true, values.isSymbolicLink != true else { throw APAError.message("请选择普通硬盘镜像文件") }
             total = UInt64(values.fileSize ?? 0)
         }
-        _ = try layout(Cancellation())
+        // Discovery only recognizes the first header. Scan the complete chain
+        // once when the user activates this source, not once per attached disk.
+        let header = try read(0,2)
+        func u32(_ at: Int) throws -> UInt32 { var w = Wire(header.subdata(in:at..<at+4)); return try w.get() }
+        guard try u32(4) == 0x00415041, try u32(64) == 0,
+              try u32(68) > 0, UInt64(try u32(68))*512 <= total else {
+            throw APAError.message("未检测到有效 APA 分区表")
+        }
+        var sum: UInt32 = 0
+        for offset in stride(from:4,to:1024,by:4) { sum &+= try u32(offset) }
+        guard sum == (try u32(0)) else { throw APAError.message("APA 校验和错误，已拒绝写入") }
     }
     public func disconnect() { partition = nil }
     private func read(_ lba: UInt64, _ count: Int) throws -> Data {
@@ -65,7 +75,19 @@ public final class LocalStorage: Storage {
         guard b.count == count*512 else { throw APAError.message("磁盘读取被截断") }
         return b
     }
-    public func layout(_ cancel: Cancellation) throws -> Layout { try Layout.read(total:total,cancel:cancel,sectors:read) }
+    public func layout(_ cancel: Cancellation) throws -> Layout {
+        try cancel.check()
+        let file = try FileHandle(forReadingFrom:device); defer { try? file.close() }
+        return try Layout.read(total:total,cancel:cancel) { lba,count in
+            guard lba <= self.total/512, UInt64(count) <= self.total/512-lba else { throw APAError.message("读取超出磁盘范围") }
+            return try autoreleasepool {
+                try file.seek(toOffset:lba*512)
+                let bytes = try file.read(upToCount:count*512) ?? Data()
+                guard bytes.count == count*512 else { throw APAError.message("磁盘读取被截断") }
+                return bytes
+            }
+        }
+    }
     public func mount(_ name: String, _ cancel: Cancellation) throws { try cancel.check(); partition = name }
     public func unmount(_ cancel: Cancellation) throws { partition = nil }
     static func quote(_ value: String) throws -> String {

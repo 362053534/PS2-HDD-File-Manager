@@ -69,7 +69,19 @@ public struct Layout {
     }
 }
 
+// Browse metadata is not a write-preflight layout. Network partition sizes may
+// be unknown until mounted, so no fabricated Layout or approximate size is used.
+public struct DiskOverview {
+    public let entries: [Entry]
+    public let total: UInt64?
+    public let free: UInt64?
+    public let validatedLayout: Layout?
+    public init(entries: [Entry], total: UInt64? = nil, free: UInt64? = nil, validatedLayout: Layout? = nil) {
+        self.entries = entries; self.total = total; self.free = free; self.validatedLayout = validatedLayout
+    }
+}
 public protocol Storage: AnyObject {
+    func overview(_ cancel: Cancellation, progress: ((DiskOverview)->Void)?) throws -> DiskOverview
     func layout(_ cancel: Cancellation) throws -> Layout
     func mount(_ name: String, _ cancel: Cancellation) throws
     func unmount(_ cancel: Cancellation) throws
@@ -79,6 +91,15 @@ public protocol Storage: AnyObject {
     func upload(_ local: URL, parent: String, overwrite: Bool, cancel: Cancellation, progress: (UInt64,UInt64)->Void) throws
     func download(_ entry: Entry, parent: String, to: URL, cancel: Cancellation, progress: (UInt64,UInt64)->Void) throws
     func disconnect()
+}
+
+public extension Storage {
+    func overview(_ cancel: Cancellation, progress: ((DiskOverview)->Void)? = nil) throws -> DiskOverview {
+        let layout = try self.layout(cancel)
+        let result = DiskOverview(entries:layout.browsable,total:layout.total,free:layout.free,validatedLayout:layout)
+        progress?(result)
+        return result
+    }
 }
 
 public enum PartitionOperations {

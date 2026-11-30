@@ -142,7 +142,16 @@ extension BrowserController {
         let downloaded = try Data(contentsOf:out.appendingPathComponent(file.name))
         try check(downloaded == payload,"outgoing promised file matches imported bytes")
         model.up(); try await wait(); try check(model.path == "/" && model.partition == "+UI","up returns to partition root")
+        // Simulate an external metadata change on this disposable test image.
+        // Up must reuse the overview, while explicit refresh must reread it.
+        let external = try LocalStorage(device:first,tool:tool)
+        try PartitionOperations.apply(0x52,values:["+UI","+UI_UPDATED"],storage:external,cancel:Cancellation())
         model.up(); try await wait(); try check(model.partition == nil,"up returns to partition list")
+        try check(model.entries.map(\.name) == ["+UI"],"up reuses the display snapshot without rescanning APA")
+        model.refresh(); try await wait()
+        try check(model.entries.map(\.name) == ["+UI_UPDATED"],"explicit refresh rereads changed on-disk metadata")
+        model.rename("+UI_UPDATED",to:"+UI"); try await wait()
+        try check(model.entries.map(\.name) == ["+UI"],"partition mutation invalidates the display snapshot")
         model.open(second); try await wait()
         try check(source.numberOfItems == 2 && model.entries.first?.name == "+Other","opening another image retains both sources")
         source.selectItem(at:0); NSApp.sendAction(source.action!,to:source.target,from:source); try await wait()
