@@ -18,7 +18,7 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
         }
         NSApp.mainMenu = menu
         let window = NSWindow(contentRect:NSRect(x:0,y:0,width:1008,height:860),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
-        window.title = "PS2 HDD File Manager v1.0 — 峰哥原创，免费发布"
+        window.title = "PS2 HDD File Manager v1.1 — 峰哥原创，免费发布"
         window.delegate = self
         window.minSize = NSSize(width:960,height:660)
         window.contentViewController = browser; window.center(); window.makeKeyAndOrderFront(nil)

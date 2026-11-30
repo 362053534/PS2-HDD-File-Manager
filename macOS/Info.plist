@@ -4,8 +4,8 @@
 <key>CFBundleName</key><string>APA File Manager</string>
 <key>CFBundleDisplayName</key><string>APA File Manager</string>
 <key>CFBundleIdentifier</key><string>com.fengge.apa-file-manager.mac</string>
-<key>CFBundleVersion</key><string>2.0.0</string>
-<key>CFBundleShortVersionString</key><string>2.0</string>
+<key>CFBundleVersion</key><string>1.1.0</string>
+<key>CFBundleShortVersionString</key><string>1.1</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleExecutable</key><string>APAFileManager</string>
 <key>LSMinimumSystemVersion</key><string>12.0</string>

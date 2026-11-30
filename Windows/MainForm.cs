@@ -88,7 +88,7 @@ internal sealed class MainForm : Form
         _apaPartitionTableReader = new ApaPartitionTableReader();
         _pfsSpaceReader = new PfsSpaceReader();
 
-        Text = "PS2 HDD File Manager v1.0 — 峰哥原创，免费发布";
+        Text = "PS2 HDD File Manager v1.1 — 峰哥原创，免费发布";
         MinimumSize = new Size(960, 660);
         Size = new Size(1008, 901);
         StartPosition = FormStartPosition.CenterScreen;

@@ -2,7 +2,7 @@
 
 # PS2-HDD-File-Manager
 
-PS2 PFS 图形文件管理器（窗口标题：`PS2 HDD File Manager v1.0 — 峰哥原创，免费发布`）。不把 PFS 分区挂载成 Windows 盘符（不使用 Dokan / `pfsfuse`），所有浏览与读写都在窗口内完成。
+PS2 PFS 图形文件管理器（窗口标题：`PS2 HDD File Manager v1.1 — 峰哥原创，免费发布`）。不把 PFS 分区挂载成 Windows 盘符（不使用 Dokan / `pfsfuse`），所有浏览与读写都在窗口内完成。
 
 ## 两种来源，同一套界面
 
