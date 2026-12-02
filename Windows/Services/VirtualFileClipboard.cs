@@ -48,12 +48,11 @@ internal sealed class VirtualFileClipboardDataObject : ComDataObject, FormsDataO
     private const int FileNameOffset = 72;
 
     private readonly Func<IReadOnlyList<DeferredPfsFile>> _filesFactory;
-    private readonly Func<DeferredPfsFile, string> _materializeFile;
-    private readonly Func<DeferredPfsFile, Stream>? _openStream;
+    private readonly Func<DeferredPfsFile, Stream> _openStream;
     private readonly Action<Exception> _errorReporter;
-    private readonly bool _deferStreams;
     private readonly object _gate = new();
     private IReadOnlyList<DeferredPfsFile>? _files;
+    private readonly List<WeakReference<Stream>> _streams = new();
     private bool _asyncMode = true;
     private bool _inOperation;
 
@@ -62,18 +61,10 @@ internal sealed class VirtualFileClipboardDataObject : ComDataObject, FormsDataO
     private static readonly short FileContentsFormat = unchecked((short)RegisterClipboardFormat("FileContents"));
     private static readonly short PreferredDropEffectFormat = unchecked((short)RegisterClipboardFormat("Preferred DropEffect"));
 
-    public VirtualFileClipboardDataObject(
-        Func<IReadOnlyList<DeferredPfsFile>> filesFactory,
-        Func<DeferredPfsFile, string> materializeFile,
-        Action<Exception> errorReporter,
-        bool deferStreams = false,
-        Func<DeferredPfsFile, Stream>? openStream = null)
+    public VirtualFileClipboardDataObject(Func<IReadOnlyList<DeferredPfsFile>> filesFactory,
+        Func<DeferredPfsFile,Stream> openStream, Action<Exception> errorReporter)
     {
-        _filesFactory = filesFactory;
-        _materializeFile = materializeFile;
-        _errorReporter = errorReporter;
-        _deferStreams = deferStreams;
-        _openStream = openStream;
+        _filesFactory=filesFactory;_openStream=openStream;_errorReporter=errorReporter;
     }
 
     public void GetData(ref FORMATETC format, out STGMEDIUM medium)
@@ -103,13 +94,7 @@ internal sealed class VirtualFileClipboardDataObject : ComDataObject, FormsDataO
                     return;
                 }
 
-                // openStream：PfsNet 等直通流（无临时落盘）；deferStreams：拖拽延迟打开落盘文件；否则剪贴板立即原生文件流。
-                if (_openStream is not null)
-                    medium = CreateStreamMedium(new ManagedFileStream(() => OpenCustomStream(file)));
-                else if (_deferStreams)
-                    medium = CreateStreamMedium(new ManagedFileStream(() => OpenMaterializedFileStream(file)));
-                else
-                    medium = CreateNativeFileStreamMedium(MaterializeOrThrowCom(file));
+                medium = CreateStreamMedium(new ManagedFileStream(() => OpenCustomStream(file),Math.Max(file.Size,0)));
                 return;
             }
 
@@ -209,6 +194,10 @@ internal sealed class VirtualFileClipboardDataObject : ComDataObject, FormsDataO
     public int EndOperation(int result, IntPtr bindContext, uint effects)
     {
         _inOperation = false;
+        lock(_gate) {
+            foreach(var weak in _streams)if(weak.TryGetTarget(out var stream))stream.Dispose();
+            _streams.Clear();
+        }
         return S_OK;
     }
 
@@ -226,9 +215,7 @@ internal sealed class VirtualFileClipboardDataObject : ComDataObject, FormsDataO
             {
                 var file = GetFiles().FirstOrDefault(item => !item.IsDirectory)
                     ?? throw new InvalidOperationException("没有可导出的 PFS 文件。");
-                return new DeferredReadStream(() => _openStream is not null
-                    ? OpenCustomStream(file)
-                    : OpenMaterializedFileStream(file));
+                return new DeferredReadStream(() => OpenCustomStream(file),Math.Max(file.Size,0));
             }
             return null;
         }
@@ -257,38 +244,16 @@ internal sealed class VirtualFileClipboardDataObject : ComDataObject, FormsDataO
             return _files ??= _filesFactory();
     }
 
-    private Stream OpenMaterializedFileStream(DeferredPfsFile file)
-    {
-        try
-        {
-            return new FileStream(_materializeFile(file), FileMode.Open, FileAccess.Read, FileShare.Read);
-        }
-        catch (Exception ex)
-        {
-            // 延迟流在 GetData 返回后才落地；取消需同样上报，且勿变成 E_FAIL。
-            _errorReporter(ex);
-            throw WrapClipboardFailure(ex);
-        }
-    }
-
     private Stream OpenCustomStream(DeferredPfsFile file)
     {
         try
         {
-            return _openStream!(file);
-        }
-        catch (Exception ex)
-        {
-            _errorReporter(ex);
-            throw WrapClipboardFailure(ex);
-        }
-    }
-
-    private string MaterializeOrThrowCom(DeferredPfsFile file)
-    {
-        try
-        {
-            return _materializeFile(file);
+            var stream=_openStream(file);
+            lock(_gate) {
+                _streams.RemoveAll(weak=>!weak.TryGetTarget(out _));
+                _streams.Add(new WeakReference<Stream>(stream));
+            }
+            return stream;
         }
         catch (Exception ex)
         {
@@ -376,16 +341,6 @@ internal sealed class VirtualFileClipboardDataObject : ComDataObject, FormsDataO
         pUnkForRelease = IntPtr.Zero
     };
 
-    private static STGMEDIUM CreateNativeFileStreamMedium(string path)
-    {
-        const uint stgmRead = 0x00000000;
-        const uint stgmShareDenyNone = 0x00000040;
-        var result = SHCreateStreamOnFileEx(path, stgmRead | stgmShareDenyNone, 0, false, IntPtr.Zero, out var stream);
-        if (result < 0)
-            Marshal.ThrowExceptionForHR(result);
-        return CreateStreamMedium(stream);
-    }
-
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern uint RegisterClipboardFormat(string format);
     [DllImport("kernel32.dll", SetLastError = true)]
@@ -396,14 +351,7 @@ internal sealed class VirtualFileClipboardDataObject : ComDataObject, FormsDataO
     private static extern bool GlobalUnlock(IntPtr handle);
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern IntPtr GlobalFree(IntPtr handle);
-    [DllImport("shlwapi.dll", CharSet = CharSet.Unicode)]
-    private static extern int SHCreateStreamOnFileEx(
-        string file,
-        uint mode,
-        uint attributes,
-        [MarshalAs(UnmanagedType.Bool)] bool create,
-        IntPtr template,
-        out IStream stream);
+
 }
 
 internal static class VirtualFileClipboard
@@ -419,20 +367,6 @@ internal static class VirtualFileClipboard
         _standardOwner = null;
     }
 
-    public static DataObject CreateSingleFileDataObject(DeferredPfsFile file, Func<string> materializeFile)
-    {
-        var files = new[] { file };
-        var dataObject = new DataObject();
-        dataObject.SetData("FileGroupDescriptorW", autoConvert: false, new MemoryStream(VirtualFileClipboardDataObject.BuildFileGroupDescriptor(files, unicode: true), writable: false));
-        dataObject.SetData("FileGroupDescriptor", autoConvert: false, new MemoryStream(VirtualFileClipboardDataObject.BuildFileGroupDescriptor(files, unicode: false), writable: false));
-        dataObject.SetData(
-            "FileContents",
-            autoConvert: false,
-            new DeferredReadStream(() => new FileStream(materializeFile(), FileMode.Open, FileAccess.Read, FileShare.Read)));
-        dataObject.SetData("Preferred DropEffect", autoConvert: false, new MemoryStream(BitConverter.GetBytes(1u), writable: false));
-        return dataObject;
-    }
-
     public static void SetOwnedDataObject(DataObject dataObject)
     {
         Clipboard.SetDataObject(dataObject, copy: false);
@@ -440,8 +374,7 @@ internal static class VirtualFileClipboard
         _owner = null;
     }
 
-    public static void SetSingleFile(DeferredPfsFile file, Func<string> materializeFile) =>
-        SetOwnedDataObject(CreateSingleFileDataObject(file, materializeFile));
+
 }
 
 internal sealed class DeferredReadStream : Stream
@@ -449,7 +382,8 @@ internal sealed class DeferredReadStream : Stream
     private readonly Func<Stream> _factory;
     private Task<Stream>? _factoryTask;
     private Stream? _inner;
-    public DeferredReadStream(Func<Stream> factory) => _factory = factory;
+    private readonly long _length;
+    public DeferredReadStream(Func<Stream> factory,long length) { _factory=factory;_length=length; }
     private Stream Inner => _inner ??= WaitForFactory();
 
     private Stream WaitForFactory()
@@ -470,11 +404,16 @@ internal sealed class DeferredReadStream : Stream
     public override bool CanRead => true;
     public override bool CanSeek => true;
     public override bool CanWrite => false;
-    public override long Length => Inner.Length;
-    public override long Position { get => Inner.Position; set => Inner.Position = value; }
-    public override void Flush() => Inner.Flush();
-    public override int Read(byte[] buffer, int offset, int count) => Inner.Read(buffer, offset, count);
-    public override long Seek(long offset, SeekOrigin origin) => Inner.Seek(offset, origin);
+    public override long Length => _length;
+    public override long Position { get => _inner?.Position ?? 0; set => Seek(value,SeekOrigin.Begin); }
+    public override void Flush() { }
+    public override int Read(byte[] buffer, int offset, int count) => count == 0 ? 0 : Inner.Read(buffer, offset, count);
+    public override long Seek(long offset, SeekOrigin origin)
+    {
+        var target=origin switch {SeekOrigin.Begin=>offset,SeekOrigin.Current=>Position+offset,SeekOrigin.End=>_length+offset,_=>throw new ArgumentOutOfRangeException(nameof(origin))};
+        if(target==Position)return target;
+        throw new NotSupportedException("流式拷贝不支持随机 Seek；未回退到磁盘缓存。");
+    }
     public override void SetLength(long value) => throw new NotSupportedException();
     public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     protected override void Dispose(bool disposing)
@@ -488,9 +427,9 @@ internal sealed class DeferredReadStream : Stream
 internal sealed class ManagedFileStream : IStream
 {
     private readonly Stream _stream;
-    public ManagedFileStream(string path) => _stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
     private ManagedFileStream(Stream stream) => _stream = stream;
-    internal ManagedFileStream(Func<Stream> factory) => _stream = new DeferredReadStream(factory);
+    internal ManagedFileStream(Func<Stream> factory,long length) => _stream = new DeferredReadStream(factory,length);
+    ~ManagedFileStream() { try {_stream.Dispose();}catch{} }
     public static ManagedFileStream Empty() => new(new MemoryStream());
 
     public void Read(byte[] pv, int cb, IntPtr pcbRead)
@@ -507,226 +446,31 @@ internal sealed class ManagedFileStream : IStream
     public void SetSize(long libNewSize) => throw new NotSupportedException();
     public void CopyTo(IStream destination, long cb, IntPtr read, IntPtr written)
     {
-        var buffer = new byte[81920];
-        long total = 0;
-        while (total < cb)
-        {
-            var count = _stream.Read(buffer, 0, (int)Math.Min(buffer.Length, cb - total));
-            if (count == 0) break;
-            destination.Write(buffer, count, IntPtr.Zero);
-            total += count;
+        var buffer=new byte[512*1024];long totalRead=0,totalWritten=0;
+        var accepted=Marshal.AllocCoTaskMem(sizeof(int));
+        try {
+            while(totalRead<cb) {
+                var count=_stream.Read(buffer,0,(int)Math.Min(buffer.Length,cb-totalRead));
+                if(count==0)break;
+                totalRead+=count;Marshal.WriteInt32(accepted,0);
+                destination.Write(buffer,count,accepted);
+                var n=Marshal.ReadInt32(accepted);
+                if(n<0 || n>count)throw new IOException("目标返回无效写入长度。");
+                totalWritten+=n;
+                if(n!=count)throw new IOException("目标未完整写入当前数据块，拷贝已停止。");
+            }
+        } finally {
+            Marshal.FreeCoTaskMem(accepted);
+            if(read!=IntPtr.Zero)Marshal.WriteInt64(read,totalRead);
+            if(written!=IntPtr.Zero)Marshal.WriteInt64(written,totalWritten);
         }
-        if (read != IntPtr.Zero) Marshal.WriteInt64(read, total);
-        if (written != IntPtr.Zero) Marshal.WriteInt64(written, total);
     }
     public void Commit(int flags) { }
     public void Revert() => throw new NotSupportedException();
     public void LockRegion(long offset, long cb, int lockType) => throw new NotSupportedException();
     public void UnlockRegion(long offset, long cb, int lockType) => throw new NotSupportedException();
     public void Stat(out STATSTG stat, int statFlag) => stat = new STATSTG { type = 2, cbSize = _stream.Length };
-    public void Clone(out IStream stream)
-    {
-        if (_stream is not FileStream fileStream) throw new NotSupportedException();
-        stream = new ManagedFileStream(fileStream.Name);
-    }
-}
-
-/// <summary>
-/// 顺序只读生产者-消费者流：后台 Get 写入块队列，IStream.Read 拉取；不整文件落盘。
-/// 仅支持顺序 Read；Seek 仅允许当前位置或尚未读时的 Seek(0)。
-/// </summary>
-internal sealed class ProducerConsumerReadStream : Stream
-{
-    private readonly BlockingCollection<byte[]> _queue = new(boundedCapacity: 4);
-    private readonly long _length;
-    private readonly CancellationToken _cancellationToken;
-    private byte[]? _current;
-    private int _offsetInCurrent;
-    private long _position;
-    private Exception? _fault;
-
-    private ProducerConsumerReadStream(long length, CancellationToken cancellationToken)
-    {
-        _length = Math.Max(length, 0);
-        _cancellationToken = cancellationToken;
-    }
-
-    public static ProducerConsumerReadStream Start(
-        long length,
-        Func<Stream, CancellationToken, Task> produceAsync,
-        CancellationToken cancellationToken,
-        Action? onSuccess,
-        Action? onCleanup)
-    {
-        var stream = new ProducerConsumerReadStream(length, cancellationToken);
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                using var writer = new ChunkWriteStream(stream._queue, cancellationToken);
-                await produceAsync(writer, cancellationToken).ConfigureAwait(false);
-                stream._queue.CompleteAdding();
-                onSuccess?.Invoke();
-            }
-            catch (Exception ex)
-            {
-                stream._fault = ex;
-                try { stream._queue.CompleteAdding(); } catch { /* 已完成 */ }
-            }
-            finally
-            {
-                onCleanup?.Invoke();
-            }
-        });
-        return stream;
-    }
-
-    public override bool CanRead => true;
-    public override bool CanSeek => true;
-    public override bool CanWrite => false;
-    public override long Length => _length;
-    public override long Position
-    {
-        get => _position;
-        set => Seek(value, SeekOrigin.Begin);
-    }
-
-    public override void Flush() { }
-
-    public override int Read(byte[] buffer, int offset, int count)
-    {
-        ArgumentNullException.ThrowIfNull(buffer);
-        if (offset < 0 || count < 0 || offset + count > buffer.Length)
-            throw new ArgumentOutOfRangeException(nameof(count));
-        if (count == 0)
-            return 0;
-
-        var totalRead = 0;
-        while (totalRead < count)
-        {
-            if (_current is null || _offsetInCurrent >= _current.Length)
-            {
-                ThrowIfFaulted();
-                try
-                {
-                    if (!_queue.TryTake(out _current, Timeout.Infinite, _cancellationToken))
-                    {
-                        ThrowIfFaulted();
-                        break;
-                    }
-                }
-                catch (OperationCanceledException ex)
-                {
-                    _fault ??= ex;
-                    throw;
-                }
-
-                _offsetInCurrent = 0;
-                if (_current.Length == 0)
-                    continue;
-            }
-
-            var n = Math.Min(count - totalRead, _current.Length - _offsetInCurrent);
-            Buffer.BlockCopy(_current, _offsetInCurrent, buffer, offset + totalRead, n);
-            _offsetInCurrent += n;
-            totalRead += n;
-            _position += n;
-        }
-
-        ThrowIfFaulted();
-        return totalRead;
-    }
-
-    public override long Seek(long offset, SeekOrigin origin)
-    {
-        var target = origin switch
-        {
-            SeekOrigin.Begin => offset,
-            SeekOrigin.Current => _position + offset,
-            SeekOrigin.End => _length + offset,
-            _ => throw new ArgumentOutOfRangeException(nameof(origin))
-        };
-        if (target == _position)
-            return _position;
-        if (target == 0 && _position == 0)
-            return 0;
-        throw new NotSupportedException("网络剪贴板流仅支持顺序读取，不支持中途 Seek。");
-    }
-
-    public override void SetLength(long value) => throw new NotSupportedException();
-    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
-
-    protected override void Dispose(bool disposing)
-    {
-        if (disposing)
-        {
-            // 仅结束队列以唤醒生产者；onCleanup 仍由生产者 finally 调用一次。
-            try { _queue.CompleteAdding(); } catch { /* 已完成 */ }
-        }
-        base.Dispose(disposing);
-    }
-
-    private void ThrowIfFaulted()
-    {
-        var fault = _fault;
-        if (fault is null)
-            return;
-        if (fault is OperationCanceledException)
-            throw fault;
-        throw new IOException(fault.Message, fault);
-    }
-}
-
-/// <summary>将 Write 转为有界块队列，形成对网络 Get 的背压。</summary>
-internal sealed class ChunkWriteStream : Stream
-{
-    private readonly BlockingCollection<byte[]> _queue;
-    private readonly CancellationToken _cancellationToken;
-
-    public ChunkWriteStream(BlockingCollection<byte[]> queue, CancellationToken cancellationToken)
-    {
-        _queue = queue;
-        _cancellationToken = cancellationToken;
-    }
-
-    public override bool CanRead => false;
-    public override bool CanSeek => false;
-    public override bool CanWrite => true;
-    public override long Length => throw new NotSupportedException();
-    public override long Position
-    {
-        get => throw new NotSupportedException();
-        set => throw new NotSupportedException();
-    }
-
-    public override void Flush() { }
-    public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
-    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-    public override void SetLength(long value) => throw new NotSupportedException();
-
-    public override void Write(byte[] buffer, int offset, int count)
-    {
-        if (count <= 0)
-            return;
-        var copy = new byte[count];
-        Buffer.BlockCopy(buffer, offset, copy, 0, count);
-        _queue.Add(copy, _cancellationToken);
-    }
-
-    public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
-    {
-        Write(buffer, offset, count);
-        return Task.CompletedTask;
-    }
-
-    public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
-    {
-        if (buffer.Length <= 0)
-            return ValueTask.CompletedTask;
-        var copy = buffer.ToArray();
-        _queue.Add(copy, cancellationToken.CanBeCanceled ? cancellationToken : _cancellationToken);
-        return ValueTask.CompletedTask;
-    }
+    public void Clone(out IStream stream) { stream=null!;throw new NotSupportedException("流式拷贝不克隆整文件。"); }
 }
 
 [ComVisible(true)]

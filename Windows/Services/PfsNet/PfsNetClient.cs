@@ -677,17 +677,8 @@ internal sealed class PfsNetClient : IDisposable
             EnsureMounted();
             EnsureDataChannel();
             localFilePath = Path.GetFullPath(localFilePath);
-            Directory.CreateDirectory(Path.GetDirectoryName(localFilePath)!);
-            try
-            {
-                await using var file = new FileStream(localFilePath, FileMode.Create, FileAccess.Write, FileShare.None, 512 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
-                await ReceiveGetToStreamUnlockedAsync(remoteDirectory, remoteFileName, file, ct, progress);
-            }
-            catch
-            {
-                try { if (File.Exists(localFilePath)) File.Delete(localFilePath); } catch { }
-                throw;
-            }
+            await DirectFileWriter.WriteAsync(localFilePath,
+                file => ReceiveGetToStreamUnlockedAsync(remoteDirectory,remoteFileName,file,ct,progress),ct).ConfigureAwait(false);
         }, cancellationToken);
 
     /// <summary>Get：同 GetFileAsync，但写入任意 Stream（剪贴板 IStream 直通，无临时落盘）。</summary>
@@ -731,6 +722,8 @@ internal sealed class PfsNetClient : IDisposable
             if (reply.Length < 8)
                 throw new InvalidOperationException("GET_BEGIN 响应缺少 total_bytes。");
             totalBytes = BinaryPrimitives.ReadUInt64LittleEndian(reply.AsSpan(0, 8));
+            if (totalBytes > long.MaxValue)
+                throw new IOException("GET_BEGIN 文件长度超出支持范围。");
 
             using var dataClient = await acceptTask;
             accepted = true;

@@ -55,6 +55,7 @@ class CheckSuite {
             ("Resume after data reset",tests.testResumeUsesServerOffsetAfterDataReset),
             ("shared import stops on command, disk and process errors",tests.testSharedImportRejectsFaultBeforeNextFile),
             ("shared import flush, overwrite, path changes and cancellation",tests.testSharedImportPersistsFilesAndProtectsCancelledOverwrite),
+            ("direct export failures preserve destination without cache",tests.testDirectExportFailuresPreserveDestinationAndNeverStage),
             ("Local APA/PFS image lifecycle",tests.testLocalImageEndToEnd)
         ]
         for (name,run) in cases {

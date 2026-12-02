@@ -76,53 +76,21 @@ internal sealed class PfsShellClient
     public Task<ProcessResult> ListDirectoryAsync(string device, string partition, string remoteDirectory, CancellationToken cancellationToken) =>
         RunMountedSessionAsync(device, partition, PathParts(remoteDirectory), "ls -l", cancellationToken);
 
-    public async Task<ProcessResult> ExportAsync(
-        string device,
-        string partition,
-        string remoteDirectory,
-        string fileName,
-        string destination,
-        CancellationToken cancellationToken,
-        Func<long, Task>? progress = null)
+    public Task<long> ExportToStreamAsync(string device, string partition, string remoteDirectory,
+        string fileName, Stream destination, long? expectedBytes, CancellationToken cancellationToken,
+        Func<long,Task>? progress = null) =>
+        BinaryPfsExport.CopyAsync(_executablePath,device,PfsNameEncoding.ToDisplay(partition),
+            PfsNameEncoding.ToDisplay(remoteDirectory.TrimEnd('/')+"/"+fileName),destination,
+            expectedBytes,cancellationToken,progress);
+
+    public async Task<ProcessResult> ExportAsync(string device, string partition, string remoteDirectory,
+        string fileName, string destination, CancellationToken cancellationToken, Func<long,Task>? progress = null)
     {
-        if (string.IsNullOrWhiteSpace(fileName))
-            throw new ArgumentException("The remote file has no name.");
-        destination = Path.GetFullPath(destination);
-        Directory.CreateDirectory(destination);
-        var targetPath = Path.Combine(destination, PfsNameEncoding.ToDisplay(fileName));
-        // lcd / get：路径与 PFS 名均为 UTF-8 保真字节。
-        var command =
-            $"lcd {Quote(PfsNameEncoding.ToLocalShell(destination))}{Environment.NewLine}" +
-            $"get {Quote(fileName)}";
-        var sessionTask = RunMountedSessionAsync(
-            device,
-            partition,
-            PathParts(remoteDirectory),
-            command,
-            cancellationToken);
-        while (!sessionTask.IsCompleted && progress is not null)
-        {
-            await Task.WhenAny(sessionTask, Task.Delay(350, cancellationToken));
-            if (File.Exists(targetPath))
-            {
-                try { await progress(new FileInfo(targetPath).Length); }
-                catch (IOException) { }
-            }
-        }
-        var result = await sessionTask;
-        // 文件已落地则视为成功（规避个别会话收尾异常）。
-        if (!File.Exists(targetPath))
-        {
-            if (!IsSuccessfulSession(result))
-                return result;
-            return new ProcessResult(
-                -1,
-                result.StandardOutput,
-                string.Join(Environment.NewLine, new[] { result.StandardError, $"Exported file missing: {PfsNameEncoding.ToDisplay(fileName)}" }.Where(text => !string.IsNullOrWhiteSpace(text))));
-        }
-        if (progress is not null)
-            await progress(new FileInfo(targetPath).Length);
-        return result;
+        var target=DirectFileWriter.TargetPath(destination,PfsNameEncoding.ToDisplay(fileName));
+        await DirectFileWriter.WriteAsync(target,
+            async file => {await ExportToStreamAsync(device,partition,remoteDirectory,fileName,file,null,cancellationToken,progress).ConfigureAwait(false);},
+            cancellationToken).ConfigureAwait(false);
+        return new ProcessResult(0,string.Empty,string.Empty);
     }
 
     public async Task<ProcessResult> ImportAsync(

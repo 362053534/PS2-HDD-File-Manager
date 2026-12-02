@@ -91,7 +91,7 @@ jobs:
           path: pfsshell/build-local-win32/pfsshell.exe
           # 上游 SHA 变了自动失效。缓存的是 -static 链接的独立 exe，
           # 换 runner 镜像也不会失配，所以 key 里只放 os/arch。
-          key: pfsshell-exe-apa-create-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.pfsshell-sha.outputs.sha }}
+          key: pfsshell-exe-native-source-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.pfsshell-sha.outputs.sha }}
 
       - name: Checkout pfsshell 源码
         if: steps.pfsshell-cache.outputs.cache-hit != 'true'
@@ -148,7 +148,6 @@ jobs:
           cd "$W/pfsshell" || { echo "::error::进入 pfsshell 目录失败: $W/pfsshell"; exit 1; }
           pwd
           for t in gcc meson ninja python3 pkg-config; do printf '%-11s ' "$t"; command -v "$t" || echo 'NOT FOUND'; done
-          python3 "$W/PFS-BatchKit-Manager/PS2-HDD-File-Manager/scripts/patch-pfsshell-create.py" "$W/pfsshell/src/shell.c"
           gcc --version | head -1 || true
           meson --version || true
           if ! meson setup build-local-win32 -Denable_pfs2tar=true > setup.log 2>&1; then
@@ -161,6 +160,7 @@ jobs:
           fi
           # 空文件绝不能进缓存（actions/cache 的 post 步骤不看构建结果）
           test -s build-local-win32/pfsshell.exe || { echo "::error::pfsshell.exe 没生成或为 0 字节"; exit 1; }
+          PYTHONIOENCODING=utf-8 python3 test/direct_io_test.py build-local-win32/pfsshell.exe
           ls -l build-local-win32/pfsshell.exe
 
       - name: 校验 4 个 tools 依赖就位
@@ -276,7 +276,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: pfsshell/build-local-macos/pfsshell
-          key: pfsshell-macos-monterey12-universal-apa-session-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.pfsshell-sha.outputs.sha }}
+          key: pfsshell-macos-monterey12-universal-native-source-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.pfsshell-sha.outputs.sha }}
 
       - name: Checkout pfsshell 源码
         if: steps.pfsshell-cache.outputs.cache-hit != 'true'
@@ -294,6 +294,7 @@ jobs:
           "$RUNNER_TEMP/monterey-buildtools/bin/python3" -m pip install meson ninja
           export PATH="$RUNNER_TEMP/monterey-buildtools/bin:$PATH"
           PS2-HDD-File-Manager/macOS/build-pfsshell.sh "$GITHUB_WORKSPACE/pfsshell" "$GITHUB_WORKSPACE/pfsshell/build-local-macos/pfsshell"
+          python3 "$GITHUB_WORKSPACE/pfsshell/test/direct_io_test.py" "$GITHUB_WORKSPACE/pfsshell/build-local-macos/pfsshell"
 
       - name: 编译并打包 macOS Release (.app)
         working-directory: PS2-HDD-File-Manager

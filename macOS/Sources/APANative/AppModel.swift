@@ -447,10 +447,11 @@ final class AppModel: ObservableObject {
             try self.showDirectory(part,folder,c)
         }
     }
-    func exportSelected() {
+    func exportSelected() { exportSelected(title:"导出到文件夹") }
+    private func exportSelected(title: String) {
         let items = entries.filter { selected.contains($0.name) }
         guard let part = partition, !items.isEmpty else { return }
-        let panel = NSOpenPanel(); panel.canChooseFiles = false; panel.canChooseDirectories = true; panel.canCreateDirectories = true
+        let panel = NSOpenPanel(); panel.title = title; panel.prompt = "拷贝到此处"; panel.message = "直接写入所选目标文件夹，不生成整文件缓存。也可将项目直接拖到 Finder。"; panel.canChooseFiles = false; panel.canChooseDirectories = true; panel.canCreateDirectories = true
         guard panel.runModal() == .OK, let destination = panel.url else { return }
         let folder = path
         operation("正在导出文件…",transfer:true) { c in
@@ -476,21 +477,9 @@ final class AppModel: ObservableObject {
                 } else { self.lastFileDone = 0; self.fileIndex += 1; try s.download(entry,parent:remote,to:target,cancel:c) { self.progress(entry.name,$0,$1) } }
             }
 
-    func copySelected() {
-        let items = entries.filter { selected.contains($0.name) }
-        guard let part = partition, !items.isEmpty else { return }
-        let folder = path
-        operation("正在拷贝文件…",transfer:true) { c in
-            let s = try self.backend(); try s.mount(part,c)
-            try self.measureExport(items,parent:folder,storage:s,cancel:c)
-            let root = FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask)[0]
-                .appendingPathComponent("com.fengge.apa-file-manager.mac/Clipboard/"+UUID().uuidString)
-            try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
-            for e in items { try self.export(e,folder,root,0,storage:s,cancel:c) }
-            let urls = items.map { root.appendingPathComponent($0.name) as NSURL }
-            DispatchQueue.main.async { NSPasteboard.general.clearContents(); NSPasteboard.general.writeObjects(urls) }
-        }
-    }
+    // General clipboard file URLs require a staged local file on Monterey.
+    // Choose the destination explicitly; Finder drag keeps using file promises.
+    func copySelected() { exportSelected(title:"将所选项目直接拷贝到…") }
 
     private func nextPromise() {
         guard !busy else { return }

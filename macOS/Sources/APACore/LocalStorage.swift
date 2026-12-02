@@ -240,16 +240,17 @@ public final class LocalStorage: Storage {
         progress(size,size); try cancel.check()
     }
     public func download(_ entry: Entry, parent: String, to destination: URL, cancel: Cancellation, progress: (UInt64,UInt64)->Void) throws {
-        let temp = destination.deletingLastPathComponent().appendingPathComponent(".apa-export-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at:temp,withIntermediateDirectories:false)
-        defer { try? FileManager.default.removeItem(at:temp) }
-        progress(0,entry.size)
-        _ = try session("lcd \(try Self.quote(temp.path))\nget \(try Self.quote(entry.name))",path:parent,cancel:cancel)
-        let file = temp.appendingPathComponent(entry.name)
-        let size = UInt64(try file.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0)
-        guard size == entry.size else { throw APAError.message("导出文件大小不符") }
-        try cancel.check()
-        guard Darwin.rename(file.path,destination.path) == 0 else { throw TCPSocket.failure("保存文件失败") }
-        progress(size,size)
+        guard let partition, !entry.directory else { throw APAError.message("未选择分区或不是普通文件") }
+        let remote = try Names.path(parent,entry.name)
+        let temp = destination.deletingLastPathComponent().appendingPathComponent(".apa-export-\(UUID().uuidString).part")
+        let fd = Darwin.open(temp.path,O_WRONLY|O_CREAT|O_EXCL,0o600)
+        guard fd >= 0 else { throw TCPSocket.failure("创建目标文件失败") }
+        let output = FileHandle(fileDescriptor:fd,closeOnDealloc:true)
+        defer { try? output.close(); try? FileManager.default.removeItem(at:temp) }
+        try PfsExportPipe.copy(tool:tool,device:device.path,partition:partition,path:remote,
+            to:output,expected:entry.size,cancel:cancel,progress:progress)
+        try output.synchronize(); try output.close(); try cancel.check()
+        guard Darwin.rename(temp.path,destination.path) == 0 else { throw TCPSocket.failure("保存文件失败") }
+        progress(entry.size,entry.size)
     }
 }

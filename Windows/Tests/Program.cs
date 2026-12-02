@@ -55,5 +55,6 @@ Expect(genericErr.Contains("result=-9", StringComparison.Ordinal), "generic PfsN
 
 AllocationChecks.Run(Expect);
 ConnectionChecks.Run(Expect);
+DirectStreamChecks.Run(Expect);
 
 Environment.Exit(failed);

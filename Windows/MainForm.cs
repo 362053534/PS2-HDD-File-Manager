@@ -77,6 +77,7 @@ internal sealed class MainForm : Form
     private Dictionary<Control, bool>? _busyControlStates;
     private bool _suppressShowSystemPartitionsEvent;
     private CancellationTokenSource? _transferCts;
+    private int _activeVirtualExportReader;
 
     public MainForm()
     {
@@ -1284,7 +1285,7 @@ internal sealed class MainForm : Form
                 if (PfsNetProtocol.IsNetworkDevice(device))
                 {
                     await _pfsNet.MountAsync(partition, CancellationToken.None);
-                    var localPath = Path.Combine(dialog.SelectedPath, PfsNameEncoding.ToDisplay(entry.Name));
+                    var localPath = DirectFileWriter.TargetPath(dialog.SelectedPath, PfsNameEncoding.ToDisplay(entry.Name));
                     await _pfsNet.GetFileAsync(_currentPath, entry.Name, localPath, ct);
                     AppendLog($"已通过 PfsNet 导出：{localPath}");
                     return;
@@ -1620,191 +1621,62 @@ internal sealed class MainForm : Form
         return Task.CompletedTask;
     }
 
-    private async Task DragSelectedToWindowsAsync()
+    private Task DragSelectedToWindowsAsync()
     {
-        var selected = SelectedEntries();
-        if (selected.Count == 0 || _activePartition is null || !TryGetPfsTarget(out var device, out var partition))
-            return;
-
-        // PfsNet 拖出暂不支持（避免 staging 双写与 0KB 占位）；请用复制后粘贴。
-        if (PfsNetProtocol.IsNetworkDevice(device))
-        {
-            MessageBox.Show(this, "网络传输不支持拖拽到PC", Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
-            return;
-        }
-
-        var sourcePath = _currentPath;
-        var sourceItems = selected
-            .Select(entry => new PfsClipboardSelection(entry.Name, entry.IsDirectory, entry.Size))
-            .ToArray();
-        var progress = new VirtualExportProgressState();
-        var stagingDirectory = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "PS2-HDD-File-Manager",
-            "Clipboard",
-            Guid.NewGuid().ToString("N"));
-        try
-        {
-            // 只在拖拽开始前读取目录结构，不读取文件内容。
-            IReadOnlyList<DeferredPfsFile> files;
-            if (sourceItems is [{ IsDirectory: false } singleFile])
-            {
-                files =
-                [
-                    new DeferredPfsFile(PfsNameEncoding.ToDisplay(singleFile.Name), sourcePath, singleFile.Name, false, singleFile.Size)
-                ];
-                progress.Initialize(files);
-            }
-            else
-            {
-                files = await BuildVirtualClipboardFilesAsync(device, partition, sourcePath, sourceItems, progress);
-            }
-
-            // 只缓存成功落地路径；取消/失败不得留下可复用的失败结果（Lazy 会缓存异常）。
-            var materialized = new System.Collections.Concurrent.ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            string MaterializeOnce(DeferredPfsFile file)
-            {
-                if (materialized.TryGetValue(file.RelativePath, out var existing))
-                    return existing;
-                var path = Task.Run(() => MaterializeVirtualClipboardFileAsync(device, partition, file, stagingDirectory, progress)).GetAwaiter().GetResult();
-                materialized.TryAdd(file.RelativePath, path);
-                return path;
-            }
-            var dataObject = new VirtualFileClipboardDataObject(
-                () => files,
-                MaterializeOnce,
-                ex => ReportVirtualClipboardError(ex),
-                deferStreams: true);
-
-            // DoDragDrop 只负责等待用户松开鼠标；文件内容在目标确认放置后才由流读取。
-            _entries.DoDragDrop(dataObject, DragDropEffects.Copy);
-        }
-        catch (Exception ex)
-        {
-            if (VirtualFileClipboardDataObject.IsCancelException(ex))
-            {
-                AppendLog("传输已取消。");
-                _statusLabel.Text = "传输已取消";
-                HideVirtualExportProgress();
-                return;
-            }
-            AppendLog(ex.ToString());
-            ShowWarning($"拖拽复制失败：{ex.Message}");
-            HideVirtualExportProgress();
-        }
+        if (TryCreateWindowsTransferDataObject(out var dataObject,out _))
+            _entries.DoDragDrop(dataObject,DragDropEffects.Copy);
+        return Task.CompletedTask;
     }
 
-    // 供 Ctrl+C / 拖出共用：构造延迟落地的虚拟文件 DataObject（仅 Copy）。
+    // Copy and drag use the same stream-only provider. No materialization fallback.
     private bool TryCreateWindowsTransferDataObject(out System.Windows.Forms.IDataObject dataObject, out string successLog)
     {
-        dataObject = null!;
-        successLog = string.Empty;
-        var selected = SelectedEntries();
-        if (selected.Count == 0 || _activePartition is null)
-            return false;
-        if (!TryGetPfsTarget(out var device, out var partition))
-            return false;
-
-        var sourcePath = _currentPath;
-        var sourceItems = selected.Select(entry => new PfsClipboardSelection(entry.Name, entry.IsDirectory, entry.Size)).ToArray();
-        var exportProgress = new VirtualExportProgressState();
-        var stagingDirectory = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "PS2-HDD-File-Manager",
-            "Clipboard",
-            Guid.NewGuid().ToString("N"));
-
-        IReadOnlyList<DeferredPfsFile> GetDeferredFiles()
+        dataObject=null!;successLog=string.Empty;
+        var selected=SelectedEntries();
+        if(selected.Count==0 || _activePartition is null || !TryGetPfsTarget(out var device,out var partition))return false;
+        var sourcePath=_currentPath;
+        var sourceItems=selected.Select(entry=>new PfsClipboardSelection(entry.Name,entry.IsDirectory,entry.Size)).ToArray();
+        var progress=new VirtualExportProgressState();
+        IReadOnlyList<DeferredPfsFile> GetFiles()
         {
-            if (sourceItems is not [{ IsDirectory: false } singleFile])
-                return Task.Run(() => BuildVirtualClipboardFilesAsync(device, partition, sourcePath, sourceItems, exportProgress)).GetAwaiter().GetResult();
-
-            var files = new[]
-            {
-                new DeferredPfsFile(PfsNameEncoding.ToDisplay(singleFile.Name), sourcePath, singleFile.Name, false, singleFile.Size)
-            };
-            exportProgress.Initialize(files);
-            return files;
-        }
-
-        // PfsNet：粘贴时 IStream.Read 直拉网络 Get，无 staging 临时文件。
-        if (PfsNetProtocol.IsNetworkDevice(device))
-        {
-            Stream OpenPfsNetClipboardStream(DeferredPfsFile file)
-            {
-                BeginFileTransfer();
-                var completed = false;
-                try
-                {
-                    UpdateVirtualExportProgress(exportProgress, file, 0, isCompleted: false);
-                    var ct = EnsureTransferCancellationFromAnyThread();
-                    return ProducerConsumerReadStream.Start(
-                        Math.Max(file.Size, 0),
-                        async (dest, token) =>
-                        {
-                            await _pfsNet.MountAsync(partition, CancellationToken.None);
-                            await _pfsNet.GetFileToStreamAsync(
-                                file.RemoteDirectory,
-                                file.Name,
-                                dest,
-                                token,
-                                bytes =>
-                                {
-                                    UpdateVirtualExportProgress(exportProgress, file, bytes, isCompleted: false);
-                                    return Task.CompletedTask;
-                                });
-                        },
-                        ct,
-                        onSuccess: () =>
-                        {
-                            completed = true;
-                            UpdateVirtualExportProgress(exportProgress, file, Math.Max(file.Size, 0), isCompleted: true);
-                        },
-                        onCleanup: () =>
-                        {
-                            if (!completed)
-                            {
-                                HideVirtualExportProgress();
-                                EndTransferCancellationFromAnyThread();
-                            }
-                            EndFileTransfer();
-                        });
-                }
-                catch
-                {
-                    HideVirtualExportProgress();
-                    EndTransferCancellationFromAnyThread();
-                    EndFileTransfer();
-                    throw;
-                }
+            if(sourceItems is [{IsDirectory:false} file]) {
+                var files=new[]{new DeferredPfsFile(PfsNameEncoding.ToDisplay(file.Name),sourcePath,file.Name,false,file.Size)};
+                progress.Initialize(files);return files;
             }
-
-            dataObject = new VirtualFileClipboardDataObject(
-                GetDeferredFiles,
-                _ => throw new InvalidOperationException("PfsNet 剪贴板使用流式读取，不应落盘。"),
-                ex => ReportVirtualClipboardError(ex),
-                deferStreams: true,
-                openStream: OpenPfsNetClipboardStream);
-            successLog = $"已将 {sourceItems.Length} 个 PFS 项目放入 Windows 延迟流式传输（无临时落盘）。目标粘贴时才会通过网络读取。";
-            return true;
+            return Task.Run(()=>BuildVirtualClipboardFilesAsync(device,partition,sourcePath,sourceItems,progress)).GetAwaiter().GetResult();
         }
-
-        // 只缓存成功落地路径；取消/失败不得留下可复用的失败结果（Lazy 会缓存异常）。
-        var materialized = new System.Collections.Concurrent.ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        string MaterializeOnce(DeferredPfsFile file)
+        Stream OpenStream(DeferredPfsFile file)
         {
-            if (materialized.TryGetValue(file.RelativePath, out var existing))
-                return existing;
-            var path = Task.Run(() => MaterializeVirtualClipboardFileAsync(device, partition, file, stagingDirectory, exportProgress)).GetAwaiter().GetResult();
-            materialized.TryAdd(file.RelativePath, path);
-            return path;
+            if(Interlocked.CompareExchange(ref _activeVirtualExportReader,1,0)!=0)
+                throw new IOException("当前来源正在导出另一文件，请按顺序拷贝；未生成磁盘缓存。");
+            BeginFileTransfer();
+            var completed=false;
+            try {
+                var ct=EnsureTransferCancellationFromAnyThread();
+                return ProducerConsumerReadStream.Start(Math.Max(file.Size,0),async(destination,token)=> {
+                    UpdateVirtualExportProgress(progress,file,0,isCompleted:false);
+                    if(PfsNetProtocol.IsNetworkDevice(device)) {
+                        await _pfsNet.MountAsync(partition,token).ConfigureAwait(false);
+                        await _pfsNet.GetFileToStreamAsync(file.RemoteDirectory,file.Name,destination,token,
+                            bytes=>{UpdateVirtualExportProgress(progress,file,bytes,false);return Task.CompletedTask;}).ConfigureAwait(false);
+                    } else {
+                        await _pfs.ExportToStreamAsync(device,partition,file.RemoteDirectory,file.Name,destination,file.Size,token,
+                            bytes=>{UpdateVirtualExportProgress(progress,file,bytes,false);return Task.CompletedTask;}).ConfigureAwait(false);
+                    }
+                },ct,onSuccess:()=> {
+                    completed=true;UpdateVirtualExportProgress(progress,file,Math.Max(file.Size,0),true);
+                },onCleanup:()=> {
+                    Volatile.Write(ref _activeVirtualExportReader,0);
+                    if(!completed){HideVirtualExportProgress();EndTransferCancellationFromAnyThread();}
+                    EndFileTransfer();
+                });
+            } catch {
+                Volatile.Write(ref _activeVirtualExportReader,0);
+                HideVirtualExportProgress();EndTransferCancellationFromAnyThread();EndFileTransfer();throw;
+            }
         }
-
-        dataObject = new VirtualFileClipboardDataObject(
-            GetDeferredFiles,
-            MaterializeOnce,
-            ex => ReportVirtualClipboardError(ex));
-        successLog = $"已将 {sourceItems.Length} 个 PFS 项目放入 Windows 延迟传输。目标请求时才会读取 PFS。";
+        dataObject=new VirtualFileClipboardDataObject(GetFiles,OpenStream,ReportVirtualClipboardError);
+        successLog=$"已将 {sourceItems.Length} 个 PFS 项目放入 Windows 流式传输；粘贴或拖放时直接读取，不生成整文件缓存。";
         return true;
     }
 
@@ -2500,77 +2372,6 @@ internal sealed class MainForm : Form
         }
     }
 
-    private async Task<string> MaterializeVirtualClipboardFileAsync(
-        string device,
-        string partition,
-        DeferredPfsFile file,
-        string stagingDirectory,
-        VirtualExportProgressState progress)
-    {
-        BeginFileTransfer();
-        var completed = false;
-        try
-        {
-            var relativeDirectory = Path.GetDirectoryName(file.RelativePath.Replace('/', Path.DirectorySeparatorChar)) ?? string.Empty;
-            var destination = Path.Combine(stagingDirectory, relativeDirectory);
-            Directory.CreateDirectory(destination);
-            UpdateVirtualExportProgress(progress, file, 0, isCompleted: false);
-            // 剪贴板/拖出落地时展示取消按钮（COM 路径尽力支持）。
-            var ct = EnsureTransferCancellationFromAnyThread();
-            var localPath = Path.Combine(destination, PfsNameEncoding.ToDisplay(file.Name));
-            if (PfsNetProtocol.IsNetworkDevice(device))
-            {
-                await _pfsNet.MountAsync(partition, CancellationToken.None);
-                await _pfsNet.GetFileAsync(
-                    file.RemoteDirectory,
-                    file.Name,
-                    localPath,
-                    ct,
-                    bytes =>
-                    {
-                        UpdateVirtualExportProgress(progress, file, bytes, isCompleted: false);
-                        return Task.CompletedTask;
-                    });
-            }
-            else
-            {
-                var result = await _pfs.ExportAsync(
-                    device,
-                    partition,
-                    file.RemoteDirectory,
-                    file.Name,
-                    destination,
-                    ct,
-                    bytes =>
-                    {
-                        UpdateVirtualExportProgress(progress, file, bytes, isCompleted: false);
-                        return Task.CompletedTask;
-                    });
-                if (!File.Exists(localPath))
-                {
-                    if (!string.IsNullOrWhiteSpace(result.CombinedOutput))
-                        AppendResult(result);
-                    throw new InvalidOperationException($"无法读取 PFS 文件“{file.RelativePath}”。连接可能已断开。");
-                }
-            }
-
-            if (!File.Exists(localPath))
-                throw new InvalidOperationException($"无法读取 PFS 文件“{file.RelativePath}”。连接可能已断开。");
-            UpdateVirtualExportProgress(progress, file, new FileInfo(localPath).Length, isCompleted: true);
-            completed = true;
-            return localPath;
-        }
-        finally
-        {
-            if (!completed)
-            {
-                HideVirtualExportProgress();
-                EndTransferCancellationFromAnyThread();
-            }
-            EndFileTransfer();
-        }
-    }
-
     private void ReportVirtualClipboardError(Exception error)
     {
         if (IsDisposed || !IsHandleCreated) return;
@@ -2579,7 +2380,7 @@ internal sealed class MainForm : Form
             error = inner;
         BeginInvoke(() =>
         {
-            // CTS 已由 MaterializeVirtualClipboardFileAsync 的 finally 清理；此处不再 End，避免迟到回调清掉新一轮传输。
+            // 流的 onCleanup 负责清理 CTS；迟到的错误回调不清理下一次传输。
             if (VirtualFileClipboardDataObject.IsCancelException(error))
             {
                 AppendLog("传输已取消。");
