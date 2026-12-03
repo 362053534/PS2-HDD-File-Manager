@@ -665,23 +665,7 @@ internal sealed class PfsNetClient : IDisposable
         catch { /* 忽略 */ }
     }
 
-    /// <summary>Get：本机 listen 45062 → GET_BEGIN → accept → 收原始字节 → GET_END（落盘）。</summary>
-    public Task GetFileAsync(
-        string remoteDirectory,
-        string remoteFileName,
-        string localFilePath,
-        CancellationToken cancellationToken,
-        Func<long, Task>? progress = null) =>
-        WithLockAsync(async ct =>
-        {
-            EnsureMounted();
-            EnsureDataChannel();
-            localFilePath = Path.GetFullPath(localFilePath);
-            await DirectFileWriter.WriteAsync(localFilePath,
-                file => ReceiveGetToStreamUnlockedAsync(remoteDirectory,remoteFileName,file,ct,progress),ct).ConfigureAwait(false);
-        }, cancellationToken);
-
-    /// <summary>Get：同 GetFileAsync，但写入任意 Stream（剪贴板 IStream 直通，无临时落盘）。</summary>
+    /// <summary>Read into the receiver-owned stream used by clipboard and drag; no host staging.</summary>
     public Task GetFileToStreamAsync(
         string remoteDirectory,
         string remoteFileName,

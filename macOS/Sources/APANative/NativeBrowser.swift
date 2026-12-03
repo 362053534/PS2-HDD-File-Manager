@@ -81,7 +81,7 @@ final class BrowserTable: NSTableView {
         }
     }
 }
-final class ExportPromise: NSObject, NSFilePromiseProviderDelegate {
+final class CopyPromiseDelegate: NSObject, NSFilePromiseProviderDelegate {
     let entry: Entry, part: String, folder: String, sourceID: String
     weak var model: AppModel?
     init(_ entry: Entry, model: AppModel) {
@@ -91,16 +91,16 @@ final class ExportPromise: NSObject, NSFilePromiseProviderDelegate {
     func filePromiseProvider(_ provider: NSFilePromiseProvider, writePromiseTo url: URL, completionHandler: @escaping (Error?) -> Void) {
         DispatchQueue.main.async {
             guard let model = self.model else { completionHandler(APAError.cancelled); return }
-            model.promiseExport(self.entry,part:self.part,folder:self.folder,sourceID:self.sourceID,to:url,completion:completionHandler)
+            model.fulfillFilePromise(self.entry,part:self.part,folder:self.folder,sourceID:self.sourceID,to:url,completion:completionHandler)
         }
     }
     func operationQueue(for filePromiseProvider: NSFilePromiseProvider) -> OperationQueue { .main }
 }
 final class RetainedFilePromise: NSFilePromiseProvider {
-    private let exporter: ExportPromise
-    init(_ exporter: ExportPromise) {
-        self.exporter = exporter
-        super.init(fileType:exporter.entry.directory ? UTType.folder.identifier:UTType.data.identifier,delegate:exporter)
+    private let providerDelegate: CopyPromiseDelegate
+    init(_ providerDelegate: CopyPromiseDelegate) {
+        self.providerDelegate = providerDelegate
+        super.init(fileType:providerDelegate.entry.directory ? UTType.folder.identifier:UTType.data.identifier,delegate:providerDelegate)
     }
     required init?(coder: NSCoder) { fatalError() }
 }
@@ -314,11 +314,11 @@ final class BrowserController: NSViewController, NSTableViewDataSource, NSTableV
     }
     func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int, dropOperation: NSTableView.DropOperation) -> Bool {
         guard !model.busy, let urls = info.draggingPasteboard.readObjects(forClasses:[NSURL.self],options:[.urlReadingFileURLsOnly:true]) as? [URL] else { return false }
-        model.importURLs(urls); return model.partition != nil
+        model.copyLocalItemsToPfs(urls); return model.partition != nil
     }
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
         guard !model.busy, model.partition != nil, model.sourceID != nil else { return nil }
-        return RetainedFilePromise(ExportPromise(model.entries[row],model:model))
+        return RetainedFilePromise(CopyPromiseDelegate(model.entries[row],model:model))
     }
     func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
         // Providers retain their delegate until the receiver completes; keep them through the drag.

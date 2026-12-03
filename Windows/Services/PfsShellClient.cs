@@ -83,16 +83,6 @@ internal sealed class PfsShellClient
             PfsNameEncoding.ToDisplay(remoteDirectory.TrimEnd('/')+"/"+fileName),destination,
             expectedBytes,cancellationToken,progress);
 
-    public async Task<ProcessResult> ExportAsync(string device, string partition, string remoteDirectory,
-        string fileName, string destination, CancellationToken cancellationToken, Func<long,Task>? progress = null)
-    {
-        var target=DirectFileWriter.TargetPath(destination,PfsNameEncoding.ToDisplay(fileName));
-        await DirectFileWriter.WriteAsync(target,
-            async file => {await ExportToStreamAsync(device,partition,remoteDirectory,fileName,file,null,cancellationToken,progress).ConfigureAwait(false);},
-            cancellationToken).ConfigureAwait(false);
-        return new ProcessResult(0,string.Empty,string.Empty);
-    }
-
     public async Task<ProcessResult> ImportAsync(
         string device,
         string partition,

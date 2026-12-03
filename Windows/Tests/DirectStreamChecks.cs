@@ -5,10 +5,6 @@ static class DirectStreamChecks
 {
     public static void Run(Action<bool,string> expect)
     {
-        foreach(var name in new[]{"..","../outside.iso","C:outside.iso","bad\\name.iso","alt:stream"}) {
-            bool rejected=false;try{DirectFileWriter.TargetPath(Path.GetTempPath(),name);}catch(ArgumentException){rejected=true;}
-            expect(rejected,"target filename stays inside selected directory: "+name);
-        }
         int starts=0,cleanup=0,success=0;
         using(var never=ProducerConsumerReadStream.Start(9,(_,_)=>{Interlocked.Increment(ref starts);return Task.CompletedTask;},default,null,()=>Interlocked.Increment(ref cleanup))) {
             expect(never.Length==9 && never.Position==0 && never.Seek(0,SeekOrigin.Begin)==0,"stream metadata does not read source");
@@ -42,29 +38,7 @@ static class DirectStreamChecks
             bool failed=false;try {stream.CopyTo(Stream.Null);}catch(IOException){failed=true;}
             expect(failed,"stream rejects "+mode+" output");
         }
-        RunTarget(expect).GetAwaiter().GetResult();
         RunBinary(expect).GetAwaiter().GetResult();
-    }
-    private static async Task RunTarget(Action<bool,string> expect)
-    {
-        var root=Path.Combine(Path.GetTempPath(),"apa-direct-target-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);
-        try {
-            var target=Path.Combine(root,"target.iso");var original=new byte[]{7,9,11};
-            foreach(var mode in new[]{"ok","fault","cancel"}) {
-                await File.WriteAllBytesAsync(target,original);
-                using var cts=new CancellationTokenSource();int calls=0;bool partInTarget=false,failed=false;
-                try {await DirectFileWriter.WriteAsync(target,async file=> {
-                    calls++;partInTarget=Directory.GetFiles(root,".apa-export-*.part").Length==1;
-                    await file.WriteAsync(new byte[]{1,2,3,4});
-                    expect((await File.ReadAllBytesAsync(target)).SequenceEqual(original),"old target intact during "+mode+" transfer");
-                    if(mode=="fault")throw new IOException("source failure");
-                    if(mode=="cancel")cts.Cancel();
-                },cts.Token);}catch(IOException){failed=true;}catch(OperationCanceledException){failed=true;}
-                expect(calls==1 && partInTarget && failed==(mode!="ok"),"single target write and correct completion for "+mode);
-                expect((await File.ReadAllBytesAsync(target)).SequenceEqual(mode=="ok"?new byte[]{1,2,3,4}:original),"rename commit preserves target on "+mode);
-                expect(Directory.GetFiles(root).Length==1,"own target part cleaned after "+mode);
-            }
-        } finally {Directory.Delete(root,true);}
     }
     private static async Task RunBinary(Action<bool,string> expect)
     {

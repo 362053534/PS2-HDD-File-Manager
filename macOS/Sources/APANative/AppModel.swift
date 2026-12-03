@@ -363,27 +363,23 @@ final class AppModel: ObservableObject {
             self.status = "[\(index)/\(count)] \(name) · \(Self.bytes(done)) / \(Self.bytes(total))"
         }
     }
-    func chooseImport() {
-        let p = NSOpenPanel(); p.canChooseFiles = true; p.canChooseDirectories = true; p.allowsMultipleSelection = true
-        if p.runModal() == .OK { importURLs(p.urls) }
-    }
     static func clipboardURLs() -> [URL] {
         let urls = NSPasteboard.general.readObjects(forClasses:[NSURL.self],options:[.urlReadingFileURLsOnly:true]) as? [URL] ?? []
         return urls.filter { $0.isFileURL && FileManager.default.fileExists(atPath:$0.path) }
     }
-    func paste() { importURLs(Self.clipboardURLs()) }
-    func importURLs(_ urls: [URL]) {
+    func paste() { copyLocalItemsToPfs(Self.clipboardURLs()) }
+    func copyLocalItemsToPfs(_ urls: [URL]) {
         guard !busy, !urls.isEmpty else { return }
         guard let part = partition else { failure = "请先双击打开一个 PFS 分区，再拖入文件。"; return }
         let folder = path
-        operation("正在扫描导入冲突…",transfer:true) { c in
+        operation("正在扫描拷贝冲突…",transfer:true) { c in
             let s = try self.backend(); try s.mount(part,c)
             var plan = [(url:URL,parent:String,directory:Bool,size:UInt64,existing:Entry?)]()
             var cache = [String:[Entry]](), freshFolders = Set<String>()
             func scan(_ url: URL, _ parent: String, _ depth: Int) throws {
                 try c.check(); guard depth < 128 else { throw APAError.message("目录嵌套过深") }
                 let v = try url.resourceValues(forKeys:[.isSymbolicLinkKey,.isDirectoryKey,.isRegularFileKey,.fileSizeKey])
-                guard v.isSymbolicLink != true else { throw APAError.message("不导入符号链接：\(url.lastPathComponent)") }
+                guard v.isSymbolicLink != true else { throw APAError.message("不拷贝符号链接：\(url.lastPathComponent)") }
                 try Names.component(url.lastPathComponent)
                 let directory = v.isDirectory == true
                 guard directory || v.isRegularFile == true else { throw APAError.message("仅支持普通文件和目录") }
@@ -418,18 +414,18 @@ final class AppModel: ObservableObject {
                 let old = item.existing.map { $0.directory ? 0 : (($0.size+zone-1)/zone)*zone } ?? 0
                 let net = s is LocalStorage ? required : (required > old ? required-old:0)
                 let (next,overflow) = needed.addingReportingOverflow(net)
-                guard !overflow else { throw APAError.message("导入大小超出支持范围") }; needed = next
+                guard !overflow else { throw APAError.message("拷贝大小超出支持范围") }; needed = next
             }
             guard needed <= space.free else { throw APAError.message("PFS 分区剩余空间不足：需要 \(Self.bytes(needed))，当前可用 \(Self.bytes(space.free))。未执行任何写入。") }
             self.transferExpected = plan.filter { !$0.directory }.reduce(0) { $0+$1.size }
             self.transferFiles = plan.filter { !$0.directory }.count
-            DispatchQueue.main.async { self.append("PFS 导入空间预检通过：当前分区剩余 \(Self.bytes(space.free))，预计净占用 \(Self.bytes(needed))。"); self.status = "正在导入 \(plan.count) 个项目…" }
+            DispatchQueue.main.async { self.append("PFS 拷贝空间预检通过：当前分区剩余 \(Self.bytes(space.free))，预计净占用 \(Self.bytes(needed))。"); self.status = "正在拷贝 \(plan.count) 个项目…" }
             let performImport = {
                 for item in plan {
                     try c.check()
                     let existing = try s.list(item.parent,c).first { $0.name == item.url.lastPathComponent }
                     if let existing, existing.directory != item.directory {
-                        guard overwrite else { throw APAError.message("目标已变化，请重新导入") }
+                        guard overwrite else { throw APAError.message("目标已变化，请重新拷贝") }
                         try self.delete(existing,parent:item.parent,storage:s,cancel:c,depth:0)
                     }
                     if item.directory {
@@ -438,7 +434,7 @@ final class AppModel: ObservableObject {
                         guard existing == nil || overwrite else { throw APAError.message("目标已存在：\(item.url.lastPathComponent)") }
                         self.lastFileDone = 0; self.fileIndex += 1
                         try s.upload(item.url,parent:item.parent,overwrite:overwrite,cancel:c) { self.progress(item.url.lastPathComponent,$0,$1) }
-                        DispatchQueue.main.async { self.append("已导入 \(item.url.lastPathComponent)（\(Self.bytes(item.size))）") }
+                        DispatchQueue.main.async { self.append("已拷贝 \(item.url.lastPathComponent)（\(Self.bytes(item.size))）") }
                     }
                 }
             }
@@ -447,55 +443,50 @@ final class AppModel: ObservableObject {
             try self.showDirectory(part,folder,c)
         }
     }
-    func exportSelected() { exportSelected(title:"导出到文件夹") }
-    private func exportSelected(title: String) {
+    func copySelected() {
         let items = entries.filter { selected.contains($0.name) }
         guard let part = partition, !items.isEmpty else { return }
-        let panel = NSOpenPanel(); panel.title = title; panel.prompt = "拷贝到此处"; panel.message = "直接写入所选目标文件夹，不生成整文件缓存。也可将项目直接拖到 Finder。"; panel.canChooseFiles = false; panel.canChooseDirectories = true; panel.canCreateDirectories = true
+        let panel = NSOpenPanel(); panel.title = "将所选项目直接拷贝到…"; panel.prompt = "拷贝到此处"; panel.message = "直接写入所选目标文件夹，不生成整文件缓存。也可将项目直接拖到 Finder。"; panel.canChooseFiles = false; panel.canChooseDirectories = true; panel.canCreateDirectories = true
         guard panel.runModal() == .OK, let destination = panel.url else { return }
         let folder = path
-        operation("正在导出文件…",transfer:true) { c in
+        operation("正在拷贝文件…",transfer:true) { c in
             let s = try self.backend(); try s.mount(part,c)
-            try self.measureExport(items,parent:folder,storage:s,cancel:c)
-            for entry in items { try self.export(entry,folder,destination,0,storage:s,cancel:c) }
+            try self.measureCopyToMac(items,parent:folder,storage:s,cancel:c)
+            for entry in items { try self.copyToMac(entry,folder,destination,0,storage:s,cancel:c) }
         }
     }
-    private func measureExport(_ items: [Entry], parent: String, storage s: Storage, cancel c: Cancellation, depth: Int = 0) throws {
+    private func measureCopyToMac(_ items: [Entry], parent: String, storage s: Storage, cancel c: Cancellation, depth: Int = 0) throws {
         try c.check(); guard depth < 128 else { throw APAError.message("目录嵌套过深") }
         for item in items {
-            if item.directory { try measureExport(s.list(Names.path(parent,item.name),c),parent:Names.path(parent,item.name),storage:s,cancel:c,depth:depth+1) }
+            if item.directory { try measureCopyToMac(s.list(Names.path(parent,item.name),c),parent:Names.path(parent,item.name),storage:s,cancel:c,depth:depth+1) }
             else { transferExpected += item.size; transferFiles += 1 }
         }
     }
-    private func export(_ entry: Entry, _ remote: String, _ local: URL, _ depth: Int, storage s: Storage, cancel c: Cancellation, targetName: String? = nil) throws {
+    private func copyToMac(_ entry: Entry, _ remote: String, _ local: URL, _ depth: Int, storage s: Storage, cancel c: Cancellation, targetName: String? = nil) throws {
                 try c.check(); guard depth < 128 else { throw APAError.message("目录嵌套过深") }; try Names.component(entry.name)
                 let target = local.appendingPathComponent(targetName ?? entry.name)
-                guard !FileManager.default.fileExists(atPath:target.path) else { throw APAError.message("导出目标已存在：\(target.lastPathComponent)。请选择空目录。") }
+                guard !FileManager.default.fileExists(atPath:target.path) else { throw APAError.message("拷贝目标已存在：\(target.lastPathComponent)。请选择空目录。") }
                 if entry.directory {
                     try FileManager.default.createDirectory(at:target,withIntermediateDirectories:false)
-                    for child in try s.list(Names.path(remote,entry.name),c) { try export(child,Names.path(remote,entry.name),target,depth+1,storage:s,cancel:c) }
+                    for child in try s.list(Names.path(remote,entry.name),c) { try copyToMac(child,Names.path(remote,entry.name),target,depth+1,storage:s,cancel:c) }
                 } else { self.lastFileDone = 0; self.fileIndex += 1; try s.download(entry,parent:remote,to:target,cancel:c) { self.progress(entry.name,$0,$1) } }
             }
-
-    // General clipboard file URLs require a staged local file on Monterey.
-    // Choose the destination explicitly; Finder drag keeps using file promises.
-    func copySelected() { exportSelected(title:"将所选项目直接拷贝到…") }
 
     private func nextPromise() {
         guard !busy else { return }
         if pendingPromises.isEmpty { promising = false; return }
         pendingPromises.removeFirst().run()
     }
-    func promiseExport(_ entry: Entry, part: String, folder: String, sourceID: String, to url: URL, completion: @escaping (Error?) -> Void) {
+    func fulfillFilePromise(_ entry: Entry, part: String, folder: String, sourceID: String, to url: URL, completion: @escaping (Error?) -> Void) {
         guard (!busy || promising), self.sourceID == sourceID else { completion(APAError.message("来源已切换或正在执行其它操作，请重新拖出文件。")); return }
         promising = true
         pendingPromises.append((run: {
             guard self.sourceID == sourceID else { completion(APAError.cancelled); self.nextPromise(); return }
-            self.operation("正在导出文件…",transfer:true) { c in
+            self.operation("正在拷贝文件…",transfer:true) { c in
                 do {
                     let s = try self.backend(); try s.mount(part,c)
-                    try self.measureExport([entry],parent:folder,storage:s,cancel:c)
-                    try self.export(entry,folder,url.deletingLastPathComponent(),0,storage:s,cancel:c,targetName:url.lastPathComponent)
+                    try self.measureCopyToMac([entry],parent:folder,storage:s,cancel:c)
+                    try self.copyToMac(entry,folder,url.deletingLastPathComponent(),0,storage:s,cancel:c,targetName:url.lastPathComponent)
                     completion(nil)
                 } catch { completion(error); throw error }
             }

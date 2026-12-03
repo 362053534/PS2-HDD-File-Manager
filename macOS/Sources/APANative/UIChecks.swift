@@ -115,14 +115,14 @@ extension BrowserController {
         try FileManager.default.createDirectory(at:nested,withIntermediateDirectories:true)
         var payload = Data((0..<12345).map { UInt8(truncatingIfNeeded:$0) })
         try payload.write(to:input.appendingPathComponent("测试.iso")); try Data([1,2,3]).write(to:nested.appendingPathComponent("另一文件.bin"))
-        model.importURLs([input]); try await wait()
-        try check(model.entries.map(\.name) == ["中文目录"] && model.log.contains("已导入 测试.iso"),"recursive import succeeds without a conflict prompt")
+        model.copyLocalItemsToPfs([input]); try await wait()
+        try check(model.entries.map(\.name) == ["中文目录"] && model.log.contains("已拷贝 测试.iso"),"recursive import succeeds without a conflict prompt")
         let replacement = Data([7,8,9,10,11]); try replacement.write(to:input.appendingPathComponent("测试.iso"))
         let cancelDialog = answerDialog("取消")
-        model.importURLs([input]); try await wait(); cancelDialog.invalidate()
+        model.copyLocalItemsToPfs([input]); try await wait(); cancelDialog.invalidate()
         try check(model.status.contains("取消"),"cancelling conflict confirmation ends import before writes")
         let overwriteDialog = answerDialog("全部覆盖")
-        model.importURLs([input]); try await wait(); overwriteDialog.invalidate(); payload = replacement
+        model.copyLocalItemsToPfs([input]); try await wait(); overwriteDialog.invalidate(); payload = replacement
         try check(model.status == "操作完成","overwrite confirmation merges directory and replaces existing file")
         model.rename("中文目录",to:"重命名目录"); try await wait()
         try check(model.entries.first?.name == "重命名目录","rename refreshes actual directory contents")
@@ -133,7 +133,7 @@ extension BrowserController {
         var completed = 0, errors = [String]()
         let entries = model.entries
         for entry in entries {
-            model.promiseExport(entry,part:"+UI",folder:model.path,sourceID:first.path,to:out.appendingPathComponent(entry.name)) { error in
+            model.fulfillFilePromise(entry,part:"+UI",folder:model.path,sourceID:first.path,to:out.appendingPathComponent(entry.name)) { error in
                 DispatchQueue.main.async { completed += 1; if let error { errors.append(error.localizedDescription) } }
             }
         }

@@ -187,7 +187,7 @@ internal sealed class MainForm : Form
             }
             var items = paths.Where(path => File.Exists(path) || Directory.Exists(path)).ToArray();
             if (items.Length == 0) return;
-            await ImportLocalItemsAsync(items);
+            await CopyLocalItemsToPfsAsync(items);
         };
         _entries.ItemDrag += async (_, e) =>
         {
@@ -235,13 +235,13 @@ internal sealed class MainForm : Form
             {
                 e.Handled = true;
                 e.SuppressKeyPress = true;
-                await PasteImportAsync();
+                await PasteFilesAsync();
             }
         };
         _copyMenuItem.Click += async (_, _) => await CopySelectedToWindowsAsync();
         _deleteMenuItem.Click += async (_, _) => await DeleteSelectedAsync();
         _renameMenuItem.Click += async (_, _) => await RenameSelectedAsync();
-        _pasteMenuItem.Click += async (_, _) => await PasteImportAsync();
+        _pasteMenuItem.Click += async (_, _) => await PasteFilesAsync();
         _newDirectoryMenuItem.Click += async (_, _) => await CreateDirectoryAsync();
         _newPartitionMenuItem.Click += async (_, _) => await CreatePfsPartitionAsync();
         _renamePartitionMenuItem.Click += async (_, _) => await RenameSelectedPartitionAsync();
@@ -1269,67 +1269,26 @@ internal sealed class MainForm : Form
         return false;
     }
 
-    private async Task ExportSelectedAsync()
-    {
-        if (SelectedEntry() is not { IsDirectory: false } entry) { ShowWarning("请选择一个文件。目录导出将在后续版本加入。"); return; }
-        if (!TryGetPfsTarget(out var device, out var partition)) return;
-
-        using var dialog = new FolderBrowserDialog { Description = "选择导出到的本地目录" };
-        if (dialog.ShowDialog(this) != DialogResult.OK) return;
-        BeginFileTransfer();
-        var ct = BeginTransferCancellation();
-        try
-        {
-            await RunBusyAsync($"正在导出 {PfsNameEncoding.ToDisplay(entry.Name)}…", async () =>
-            {
-                if (PfsNetProtocol.IsNetworkDevice(device))
-                {
-                    await _pfsNet.MountAsync(partition, CancellationToken.None);
-                    var localPath = DirectFileWriter.TargetPath(dialog.SelectedPath, PfsNameEncoding.ToDisplay(entry.Name));
-                    await _pfsNet.GetFileAsync(_currentPath, entry.Name, localPath, ct);
-                    AppendLog($"已通过 PfsNet 导出：{localPath}");
-                    return;
-                }
-
-                var result = await _pfs.ExportAsync(device, partition, _currentPath, entry.Name, dialog.SelectedPath, ct);
-                AppendResult(result);
-                if (!PfsShellClient.IsSuccessfulSession(result)) throw new InvalidOperationException("导出失败，请查看诊断输出。");
-            });
-        }
-        finally
-        {
-            EndTransferCancellation();
-            EndFileTransfer();
-        }
-    }
-
-    private async Task ImportFileAsync()
-    {
-        using var dialog = new OpenFileDialog { Title = "导入文件到当前 PFS 目录", Multiselect = true };
-        if (dialog.ShowDialog(this) != DialogResult.OK) return;
-        await ImportLocalItemsAsync(dialog.FileNames);
-    }
-
-    private async Task PasteImportAsync()
+    private async Task PasteFilesAsync()
     {
         if (!WindowsClipboardFiles.ContainsImportableItems())
         {
-            ShowWarning("Windows 剪贴板中没有可导入的文件。请先在资源管理器中复制文件。");
+            ShowWarning("Windows 剪贴板中没有可复制的文件。请先在资源管理器中复制文件。");
             return;
         }
 
         var items = WindowsClipboardFiles.GetPaths();
         if (items.Length == 0)
         {
-            ShowWarning("剪贴板中没有可导入的文件或目录。");
+            ShowWarning("剪贴板中没有可复制的文件或目录。");
             return;
         }
 
         AppendLog($"从 Windows 剪贴板解析到 {items.Length} 个项目。");
-        await ImportLocalItemsAsync(items);
+        await CopyLocalItemsToPfsAsync(items);
     }
 
-    private async Task ImportLocalItemsAsync(IEnumerable<string> localItems)
+    private async Task CopyLocalItemsToPfsAsync(IEnumerable<string> localItems)
     {
         if (!TryGetPfsTarget(out var device, out var partition)) return;
 
@@ -1344,7 +1303,7 @@ internal sealed class MainForm : Form
         {
             var hasConflicts = false;
             var entryCache = new Dictionary<string, Dictionary<string, PfsEntry>>(StringComparer.OrdinalIgnoreCase);
-            await RunBusyAsync("正在扫描导入冲突…", async () =>
+            await RunBusyAsync("正在扫描复制冲突…", async () =>
             {
                 hasConflicts = await HasImportConflictsAsync(items, device, partition, _currentPath, entryCache);
             });
@@ -1361,12 +1320,12 @@ internal sealed class MainForm : Form
                     items, device, partition, _currentPath, entryCache, currentSpace.ZoneSizeBytes, overwrite: hasConflicts);
                 if (requiredBytes > currentSpace.FreeBytes)
                 {
-                    AppendLog($"导入空间不足：当前分区剩余 {FormatBytes(currentSpace.FreeBytes)}，预计至少需要 {FormatBytes(requiredBytes)}。未启动文件写入。");
+                    AppendLog($"复制空间不足：当前分区剩余 {FormatBytes(currentSpace.FreeBytes)}，预计至少需要 {FormatBytes(requiredBytes)}。未启动文件写入。");
                     throw new InvalidOperationException("剩余空间不足！");
                 }
 
                 spaceBudget = new ImportSpaceBudget(currentSpace);
-                AppendLog($"PFS 导入空间预检通过：当前分区剩余 {FormatBytes(currentSpace.FreeBytes)}，预计净占用 {FormatBytes(requiredBytes)}。");
+                AppendLog($"PFS 复制空间预检通过：当前分区剩余 {FormatBytes(currentSpace.FreeBytes)}，预计净占用 {FormatBytes(requiredBytes)}。");
             });
             if (spaceBudget is null)
                 return;
@@ -1376,19 +1335,19 @@ internal sealed class MainForm : Form
             var ct = BeginTransferCancellation();
             try
             {
-                await RunBusyAsync($"正在导入 {items.Length} 个项目…", async () =>
+                await RunBusyAsync($"正在复制 {items.Length} 个项目…", async () =>
                 {
                     var pendingImports = new List<PfsImportRequest>();
                     foreach (var item in items)
                         await ImportLocalItemAsync(item, device, partition, _currentPath, entryCache, hasConflicts, progress, spaceBudget, pendingImports);
                     progress.Timer.Restart();
-                    await ImportPendingFilesAsync(device, partition, pendingImports, progress, ct);
+                    await CopyPendingFilesToPfsAsync(device, partition, pendingImports, progress, ct);
                     await RefreshDirectoryAsync();
                 });
             }
             finally
             {
-                // 先结束进度文案，再结束取消态，避免“正在取消…”被导入结束文案盖住或残留。
+                // 先结束进度文案，再结束取消态，避免“正在取消…”被复制结束文案盖住或残留。
                 EndImportProgress(progress);
                 EndTransferCancellation();
             }
@@ -1648,7 +1607,7 @@ internal sealed class MainForm : Form
         Stream OpenStream(DeferredPfsFile file)
         {
             if(Interlocked.CompareExchange(ref _activeVirtualExportReader,1,0)!=0)
-                throw new IOException("当前来源正在导出另一文件，请按顺序拷贝；未生成磁盘缓存。");
+                throw new IOException("当前来源正在复制另一文件，请按顺序拷贝；未生成磁盘缓存。");
             BeginFileTransfer();
             var completed=false;
             try {
@@ -1823,7 +1782,7 @@ internal sealed class MainForm : Form
         entries.TryGetValue(entryKey, out var existing);
 
         if (existing is not null && !overwrite)
-            throw new InvalidOperationException($"目标中已存在“{name}”。请重新导入并选择全部覆盖。");
+            throw new InvalidOperationException($"目标中已存在“{name}”。请重新复制并选择全部覆盖。");
 
         if (isDirectory)
         {
@@ -1868,7 +1827,7 @@ internal sealed class MainForm : Form
         entries[entryKey] = new PfsEntry(entryKey, false, string.Empty);
     }
 
-    private async Task ImportPendingFilesAsync(
+    private async Task CopyPendingFilesToPfsAsync(
         string device,
         string partition,
         IReadOnlyList<PfsImportRequest> pendingImports,
@@ -1909,14 +1868,14 @@ internal sealed class MainForm : Form
                 {
                     var sec = Math.Max(0.001, fileSw.Elapsed.TotalSeconds);
                     var mbps = (fileLength / (1024.0 * 1024.0)) / sec;
-                    AppendLog($"[{idx + 1}/{pendingImports.Count}] 已导入 {remoteName}（{FormatBytes(Math.Max(0, fileLength))}，用时 {fileSw.Elapsed:mm\\:ss}，{mbps:F2} MB/s）");
+                    AppendLog($"[{idx + 1}/{pendingImports.Count}] 已复制 {remoteName}（{FormatBytes(Math.Max(0, fileLength))}，用时 {fileSw.Elapsed:mm\\:ss}，{mbps:F2} MB/s）");
                 }
             }
 
             batchSw.Stop();
             var batchSec = Math.Max(0.001, batchSw.Elapsed.TotalSeconds);
             var batchMbps = (batchTotalBytes / (1024.0 * 1024.0)) / batchSec;
-            AppendLog($"已通过 PfsNet 导入 {pendingImports.Count} 个文件（共 {FormatBytes(Math.Max(0, batchTotalBytes))}，总用时 {batchSw.Elapsed:hh\\:mm\\:ss}，平均 {batchMbps:F2} MB/s）。");
+            AppendLog($"已通过 PfsNet 复制 {pendingImports.Count} 个文件（共 {FormatBytes(Math.Max(0, batchTotalBytes))}，总用时 {batchSw.Elapsed:hh\\:mm\\:ss}，平均 {batchMbps:F2} MB/s）。");
             return;
         }
 
@@ -1952,10 +1911,10 @@ internal sealed class MainForm : Form
             if (batch.UsedSharedSession)
             {
                 if (batch.Result is null)
-                    throw new InvalidOperationException("批量导入未返回执行结果。");
+                    throw new InvalidOperationException("批量复制未返回执行结果。");
                 AppendResult(batch.Result);
                 if (!PfsShellClient.IsSuccessfulSession(batch.Result))
-                    throw new InvalidOperationException("批量导入失败，请查看诊断输出。");
+                    throw new InvalidOperationException("批量复制失败，请查看诊断输出。");
 
                 // pfsshell 成功写完时会报告每个文件的最终字节数；此处仅补偿异常缺失的最终进度事件。
                 foreach (var item in pendingImports.Where(item => !completed.Contains(item)))
@@ -1963,11 +1922,11 @@ internal sealed class MainForm : Form
                     var fileLength = new FileInfo(item.LocalFilePath).Length;
                     SetImportProgress(progress, item.LocalFilePath, fileLength, isCompleted: true);
                 }
-                AppendLog($"已使用共享 PFS 会话连续导入 {pendingImports.Count} 个文件。");
+                AppendLog($"已使用共享 PFS 会话连续复制 {pendingImports.Count} 个文件。");
                 return;
             }
 
-            AppendLog($"{batch.FallbackReason}，已切换为逐文件兼容导入。");
+            AppendLog($"{batch.FallbackReason}，已切换为逐文件兼容复制。");
         }
 
         foreach (var item in pendingImports)
@@ -1976,7 +1935,7 @@ internal sealed class MainForm : Form
             var import = await ImportFileWithProgressAsync(device, partition, item.RemoteDirectory, item.LocalFilePath, fileLength, progress);
             AppendResult(import);
             if (!PfsShellClient.IsSuccessfulSession(import))
-                throw new InvalidOperationException($"导入“{Path.GetFileName(item.LocalFilePath)}”失败，请查看诊断输出。");
+                throw new InvalidOperationException($"复制“{Path.GetFileName(item.LocalFilePath)}”失败，请查看诊断输出。");
             SetImportProgress(progress, item.LocalFilePath, fileLength, isCompleted: true);
         }
     }
@@ -2066,7 +2025,7 @@ internal sealed class MainForm : Form
         if (requiredBytes > budget.AvailableBytes)
         {
             var kind = isDirectory ? "目录" : "文件";
-            AppendLog($"导入空间不足：当前分区剩余 {FormatBytes(budget.AvailableBytes)}，{kind}“{name}”预计至少需要 {FormatBytes(requiredBytes)}。未启动该项目的写入。");
+            AppendLog($"复制空间不足：当前分区剩余 {FormatBytes(budget.AvailableBytes)}，{kind}“{name}”预计至少需要 {FormatBytes(requiredBytes)}。未启动该项目的写入。");
             throw new InvalidOperationException("剩余空间不足！");
         }
 
@@ -2394,7 +2353,7 @@ internal sealed class MainForm : Form
 
     private static string LocalItemName(string path) => Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
 
-    /// <summary>导入冲突/缓存键：PfsNet 用 Unicode PFS 名；pfsshell 用 UTF-8 线名。</summary>
+    /// <summary>复制冲突/缓存键：PfsNet 用 Unicode PFS 名；pfsshell 用 UTF-8 线名。</summary>
     private static string RemoteEntryKey(string device, string localName)
     {
         var pfsName = PfsNameEncoding.ToPfsFileName(localName);
@@ -2548,8 +2507,8 @@ internal sealed class MainForm : Form
         _transferSpeedLabel.Text = "0 MB/s";
         _transferSpeedLabel.Visible = true;
         _statusLabel.Text = progress.TotalFiles == 0
-            ? "正在导入目录结构…"
-            : $"准备导入：0 / {FormatBytes(progress.TotalBytes)} · {progress.TotalFiles} 个文件";
+            ? "正在复制目录结构…"
+            : $"准备复制：0 / {FormatBytes(progress.TotalBytes)} · {progress.TotalFiles} 个文件";
     }
 
     private void SetImportProgress(ImportProgressState progress, string localFilePath, long currentFileBytes, bool isCompleted)
@@ -2572,7 +2531,7 @@ internal sealed class MainForm : Form
         var totalFiles = progress.TotalFiles;
         var totalBytes = progress.TotalBytes;
         var elapsedSeconds = Math.Max(progress.Timer.Elapsed.TotalSeconds, 0.001);
-        var action = isCompleted ? "已导入" : "正在导入";
+        var action = isCompleted ? "已复制" : "正在复制";
         var displayedFileNumber = isCompleted ? completedFiles : completedFiles + 1;
 
         void Update()
@@ -2599,8 +2558,8 @@ internal sealed class MainForm : Form
         _progressBar.Visible = false;
         _transferSpeedLabel.Visible = false;
         _statusLabel.Text = progress.CompletedFiles == progress.TotalFiles
-            ? $"导入完成：{progress.CompletedFiles} 个文件 · {FormatBytes(progress.CompletedBytes)}"
-            : $"导入结束：{progress.CompletedFiles} / {progress.TotalFiles} 个文件 · {FormatBytes(progress.CompletedBytes)}";
+            ? $"复制完成：{progress.CompletedFiles} 个文件 · {FormatBytes(progress.CompletedBytes)}"
+            : $"复制结束：{progress.CompletedFiles} / {progress.TotalFiles} 个文件 · {FormatBytes(progress.CompletedBytes)}";
     }
 
     private bool TryGetDevice(out string device)
