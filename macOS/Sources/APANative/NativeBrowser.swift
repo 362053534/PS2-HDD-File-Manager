@@ -241,7 +241,7 @@ final class BrowserController: NSViewController, NSTableViewDataSource, NSTableV
         let details = model.partition == nil ? (BrowserPolicy.protected(entry.name) ? "系统保留分区；可浏览读写，禁止删除/重命名分区":"可操作的 PFS 分区；双击查看") : entry.details
         let field = NSTextField(labelWithString:id == "type" ? type+sizeHint:details); field.lineBreakMode = .byTruncatingTail; return field
     }
-    private var clipboard: Bool { !AppModel.clipboardURLs().isEmpty }
+    private var clipboard: Bool { NSPasteboard.general.types?.contains(.fileURL) == true }
     func menuItems() -> [BrowserMenuItem] {
         BrowserPolicy.menu(inPartition:model.partition != nil,selection:Array(model.selected),source:model.hasSource,busy:model.busy,clipboard:clipboard)
     }

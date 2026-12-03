@@ -255,6 +255,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: PS2-HDD-File-Manager
+          submodules: recursive
 
       - name: 取 pfsshell 上游 HEAD SHA
         id: pfsshell-sha

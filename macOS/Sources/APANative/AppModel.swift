@@ -28,6 +28,11 @@ final class AppModel: ObservableObject {
     @Published var capacity = "硬盘总计：—　未分配：—　当前分区：—　当前分区剩余：—"
     @Published var failure: String?
     private let queue = DispatchQueue(label:"com.fengge.apa.storage",qos:.userInitiated)
+    private lazy var finderClipboard = FinderClipboard(queue:queue) { [weak self] message in
+        if CommandLine.arguments.contains("--finder-clipboard-test") { print("FINDER_BACKEND_ERROR \(message)"); fflush(stdout) }
+        DispatchQueue.main.async { self?.append(message) }
+    }
+    private var clipboardURLsToPublish = [URL]()
     private var storage: Storage?
     private var backends = [String:Storage]()
     private var cachedLayout: Layout?
@@ -58,7 +63,7 @@ final class AppModel: ObservableObject {
         append(title)
         queue.async {
             var errorText: String?
-            do { try work(current) } catch { errorText = error.localizedDescription }
+            do { self.backends.values.forEach { $0.endReadRanges() }; try work(current) } catch { errorText = error.localizedDescription }
             DispatchQueue.main.async {
                 self.busy = false; self.transfer = false
                 if let a = self.activity { ProcessInfo.processInfo.endActivity(a); self.activity = nil }
@@ -71,6 +76,7 @@ final class AppModel: ObservableObject {
         }
     }
     func cancel() {
+        finderClipboard.cancelReads()
         let pending = pendingPromises; pendingPromises.removeAll(); promising = false
         pending.forEach { $0.cancel() }
         cancelling = true; token.cancel(); status = "正在取消（本地写入需完成当前文件并卸载）…"
@@ -115,6 +121,7 @@ final class AppModel: ObservableObject {
             try c.check()
             DispatchQueue.main.async { self.append("原来源卸载失败，切换来源后请重新连接：\(error.localizedDescription)") }
         }
+        finderClipboard.revoke()
         storage = next; backends[choice.id] = next; cachedOverview = nil
         DispatchQueue.main.async {
             if !self.sources.contains(where: { $0.id == choice.id }) { self.sources.append(choice) }
@@ -131,7 +138,7 @@ final class AppModel: ObservableObject {
             try self.activate(choice,storage:next,c)
         }
     }
-    func connect() {
+    func connect(port: UInt16 = 45061) {
         guard !busy else { return }
         let ip = host.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !ip.isEmpty else { failure = "请先填写 PS2 IP。"; return }
@@ -145,7 +152,7 @@ final class AppModel: ObservableObject {
                 self.sources.removeAll { $0.network }
                 if self.sourceID?.hasPrefix("pfsnet:") == true { self.sourceID = nil; self.source = "未连接"; self.entries = []; self.selected = []; self.partition = nil; self.capacity = "硬盘总计：—　未分配：—　当前分区：—　当前分区剩余：—" }
             }
-            let next = try NetworkStorage(host:ip,cancel:c) { [weak self] message in
+            let next = try NetworkStorage(host:ip,port:port,cancel:c) { [weak self] message in
                 DispatchQueue.main.async { self?.append(message) }
             }
             try self.activate(SourceChoice(id:"pfsnet:"+ip,display:"PS2 ApaNetServer · \(ip)"),storage:next,c)
@@ -197,6 +204,7 @@ final class AppModel: ObservableObject {
         let active = choice.id == sourceID
         let nextChoice = sources.first { $0.id != choice.id }
         operation(eject ? "正在安全弹出硬盘…" : "正在移除来源…") { c in
+            self.finderClipboard.revoke()
             if let removed = self.backends[choice.id] { try removed.unmount(c); removed.disconnect() }
             if eject { _ = try NativeProcess.run(URL(fileURLWithPath:"/usr/sbin/diskutil"),["eject",choice.id]) }
             self.backends.removeValue(forKey:choice.id)
@@ -269,7 +277,7 @@ final class AppModel: ObservableObject {
         let folder = path
         operation("新建目录 \(name)") { c in
             try Names.component(name); let s = try self.backend(); try s.mount(p,c)
-            try s.mutate(0x21,[folder,name],c); try self.showDirectory(p,folder,c)
+            self.finderClipboard.revoke(); try s.mutate(0x21,[folder,name],c); try self.showDirectory(p,folder,c)
         }
     }
     func rename() {
@@ -283,8 +291,8 @@ final class AppModel: ObservableObject {
         let p = partition, folder = path
         operation("正在重命名…") { c in
             try Names.component(newName); let s = try self.backend()
-            if let p { try s.mount(p,c); try s.mutate(0x24,[folder,name,newName],c); try self.showDirectory(p,folder,c) }
-            else { self.cachedOverview = nil; try PartitionOperations.apply(0x52,values:[name,newName],storage:s,cancel:c); try self.showPartitions(c) }
+            if let p { try s.mount(p,c); self.finderClipboard.revoke(); try s.mutate(0x24,[folder,name,newName],c); try self.showDirectory(p,folder,c) }
+            else { self.cachedOverview = nil; self.finderClipboard.revoke(); try PartitionOperations.apply(0x52,values:[name,newName],storage:s,cancel:c); try self.showPartitions(c) }
         }
     }
     func createPartition() {
@@ -317,7 +325,7 @@ final class AppModel: ObservableObject {
         } catch { failure = error.localizedDescription; return }
         operation("创建分区 \(name)") { c in
             self.cachedOverview = nil
-            try PartitionOperations.apply(0x50,values:[name,size],storage:self.backend(),cancel:c); try self.showPartitions(c)
+            self.finderClipboard.revoke(); try PartitionOperations.apply(0x50,values:[name,size],storage:self.backend(),cancel:c); try self.showPartitions(c)
         }
     }
     func deleteSelected() {
@@ -335,7 +343,7 @@ final class AppModel: ObservableObject {
                 try self.showDirectory(p,folder,c)
             } else {
                 self.cachedOverview = nil
-                for e in items { try PartitionOperations.apply(0x51,values:[e.name],storage:s,cancel:c) }
+                for e in items { self.finderClipboard.revoke(); try PartitionOperations.apply(0x51,values:[e.name],storage:s,cancel:c) }
                 try self.showPartitions(c)
             }
         }
@@ -346,6 +354,7 @@ final class AppModel: ObservableObject {
             let folder = try Names.path(parent,e.name)
             for child in try storage.list(folder,cancel) { try delete(child,parent:folder,storage:storage,cancel:cancel,depth:depth+1) }
         }
+        finderClipboard.revoke()
         try storage.mutate(e.directory ? 0x22:0x23,[parent,e.name],cancel)
     }
     static func bytes(_ n: UInt64) -> String { ByteCountFormatter.string(fromByteCount:Int64(clamping:n),countStyle:.binary) }
@@ -367,8 +376,15 @@ final class AppModel: ObservableObject {
         let urls = NSPasteboard.general.readObjects(forClasses:[NSURL.self],options:[.urlReadingFileURLsOnly:true]) as? [URL] ?? []
         return urls.filter { $0.isFileURL && FileManager.default.fileExists(atPath:$0.path) }
     }
-    func paste() { copyLocalItemsToPfs(Self.clipboardURLs()) }
+    func paste() {
+        guard !FinderClipboard.ownsClipboard else { failure="请到 Finder 粘贴。不能将当前 PFS 的虚拟文件粘贴回 PFS。"; return }
+        copyLocalItemsToPfs(Self.clipboardURLs())
+    }
     func copyLocalItemsToPfs(_ urls: [URL]) {
+        guard !urls.contains(where:FinderClipboard.isVirtualURL) else {
+            failure="不能将当前 PFS 的 Finder 虚拟文件粘贴回 PFS。请从原始 Mac 文件拷贝。"; return
+        }
+
         guard !busy, !urls.isEmpty else { return }
         guard let part = partition else { failure = "请先双击打开一个 PFS 分区，再拖入文件。"; return }
         let folder = path
@@ -429,7 +445,7 @@ final class AppModel: ObservableObject {
                         try self.delete(existing,parent:item.parent,storage:s,cancel:c,depth:0)
                     }
                     if item.directory {
-                        if existing?.directory != true { try s.mutate(0x21,[item.parent,item.url.lastPathComponent],c) }
+                        if existing?.directory != true { self.finderClipboard.revoke(); try s.mutate(0x21,[item.parent,item.url.lastPathComponent],c) }
                     } else {
                         guard existing == nil || overwrite else { throw APAError.message("目标已存在：\(item.url.lastPathComponent)") }
                         self.lastFileDone = 0; self.fileIndex += 1
@@ -438,6 +454,7 @@ final class AppModel: ObservableObject {
                     }
                 }
             }
+            self.finderClipboard.revoke()
             if let local = s as? LocalStorage { try local.withImportSession(c,performImport) }
             else { try performImport() }
             try self.showDirectory(part,folder,c)
@@ -446,14 +463,23 @@ final class AppModel: ObservableObject {
     func copySelected() {
         let items = entries.filter { selected.contains($0.name) }
         guard let part = partition, !items.isEmpty else { return }
-        let panel = NSOpenPanel(); panel.title = "将所选项目直接拷贝到…"; panel.prompt = "拷贝到此处"; panel.message = "直接写入所选目标文件夹，不生成整文件缓存。也可将项目直接拖到 Finder。"; panel.canChooseFiles = false; panel.canChooseDirectories = true; panel.canCreateDirectories = true
-        guard panel.runModal() == .OK, let destination = panel.url else { return }
         let folder = path
-        operation("正在拷贝文件…",transfer:true) { c in
-            let s = try self.backend(); try s.mount(part,c)
-            try self.measureCopyToMac(items,parent:folder,storage:s,cancel:c)
-            for entry in items { try self.copyToMac(entry,folder,destination,0,storage:s,cancel:c) }
+        operation("正在准备拷贝文件引用…",afterSuccess:{
+            do {
+                try FinderClipboard.publish(self.clipboardURLsToPublish)
+                self.status="已拷贝文件引用，请到 Finder 粘贴；保持客户端及来源连接。"
+                self.append(self.status)
+            } catch { self.failure=error.localizedDescription; self.append(error.localizedDescription) }
+        }) { c in
+            let storage=try self.backend(); try storage.mount(part,c)
+            self.clipboardURLsToPublish=try self.finderClipboard.prepare(items,parent:folder,partition:part,storage:storage,cancel:c)
         }
+    }
+    func shutdownClipboard(_ completion: @escaping ()->Void) {
+        busy=true
+        finderClipboard.cancelReads()
+        FinderClipboard.releaseClipboard()
+        finderClipboard.stop(completion:completion)
     }
     private func measureCopyToMac(_ items: [Entry], parent: String, storage s: Storage, cancel c: Cancellation, depth: Int = 0) throws {
         try c.check(); guard depth < 128 else { throw APAError.message("目录嵌套过深") }

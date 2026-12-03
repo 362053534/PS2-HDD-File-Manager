@@ -11,4 +11,6 @@
 <key>LSMinimumSystemVersion</key><string>12.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSLocalNetworkUsageDescription</key><string>连接局域网中的 PS2 ApaNetServer 并传输文件。</string>
+<key>NSNetworkVolumesUsageDescription</key>
+<string>按需读取所选 PFS 文件，供 Finder 直接拷贝，不创建整文件缓存。</string>
 </dict></plist>

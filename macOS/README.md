@@ -1,8 +1,16 @@
 # APA File Manager — macOS 原生客户端
 
-独立的 Swift / AppKit / Combine 应用，最低 macOS 12（含 Monterey 12.7.6）。没有第三方 Swift 包，不依赖 .NET、Avalonia、Windows 工程或 Windows 工具。发布包只包含主程序、Info.plist 和 macOS 原生 pfsshell。Windows 源码、测试与发布位于 ../Windows，各自演进。
+独立的 Swift / AppKit / Combine 应用，最低 macOS 12（含 Monterey 12.7.6）。没有第三方 Swift 包，不依赖 .NET、Avalonia、Windows 工程或 Windows 工具。发布包包含主程序、Info.plist、macOS 原生 pfsshell 与第三方许可证；按需读取桥接使用由 Git 子模块固定提交引用的 C 库，不需要安装驱动或启用系统文件共享。Windows 源码、测试与发布位于 ../Windows，各自演进。
 
 ## 构建与测试
+
+克隆时使用 `git clone --recurse-submodules`。已有仓库先在根目录运行：
+
+```sh
+git submodule update --init --recursive
+```
+
+`macOS/Vendor/libsmb2` 是指向 `https://github.com/362053534/libsmb2.git` 的 Git 子模块，固定到 `c8ed2ad7585bb2355c070680ec75995759202a6f`，不是复制进客户端的几百个源码文件。Actions 的 macOS checkout 同样递归初始化子模块；Windows 与 ELF job 不增加此依赖。
 
 安装 Apple Command Line Tools。pfsshell 必须来自 `362053534/pfsshell` 并编译为当前 CPU 架构的 Mach-O；Actions 的统一 `build.yml` 中，独立的 `mac-release` job 会编译它。
 
@@ -17,7 +25,7 @@ PFSSHELL_BIN=/path/to/pfsshell ./build.sh
 
 - 连接 ApaNetServer，独立实现现有 V1 线上协议；端口 45061/45062，UTF-8 名称，64 位文件长度。
 - 浏览 APA/PFS 分区、目录、总量和可用空间；网络与本地镜像均支持。
-- 右键拷贝/粘贴、Cmd+C/Cmd+V、拖入和拖出。Cmd+C /“拷贝”保持选择目标文件夹后直接拷贝；拖出到 Finder 使用原生文件承诺，不缓存整文件。
+- 右键拷贝/粘贴、Cmd+C/Cmd+V、拖入和拖出。Cmd+C /“拷贝”将所选文件或目录的原生文件引用放入剪贴板，到 Finder 按 Cmd+V 才按需读取；不弹出目标文件夹选择框，不下载整文件到缓存。拖出到 Finder 继续使用原生文件承诺。
 - 递归目录拷贝/删除；冲突与空间预检；覆盖及删除明确确认。
 - 创建、删除、重命名 PFS 分区。写前检查 APA 校验和、链循环、越界、重叠和子分区引用；写后检查预期结果，创建后验证挂载与根目录。复核失败不继续写入、不自动删除未明确确认的分区。
 - 网络取消先重置数据 socket，再发送 ABORT；TCP KeepAlive 为 60/15/10。数据口失败最多重试两次，检查源文件大小/修改时间/标识，使用服务端确认的偏移续传。PUT_END 状态不明时不自动重发提交。
@@ -33,10 +41,23 @@ PFSSHELL_BIN=/path/to/pfsshell ./build.sh
 - 本地 pfsshell 命令格式无法安全表达含双引号/换行的路径，会明确拒绝，不静默改名。符号链接不递归导入。
 - 当前发布构建为 arm64 + x86_64 通用版，包含 Intel 与 Apple Silicon。真实 PS2 的长时间大文件传输、旧版本 macOS、Intel Mac、物理盘权限与热拔插仍需独立验证，模拟测试与镜像测试不替代这些验证。
 
+## Finder 按需拷贝
+
+- 网络和本地 APA 硬盘/镜像共用相同的剪贴板入口。只读桥接只公开所选项目及其子目录；数据按 Finder 的范围请求读取，不写磁盘中转文件、不用整文件内存缓冲。
+- 系统自带 `mount_smbfs` 连接仅绑定 `127.0.0.1` 的进程内只读服务。随机会话凭据只存在内存，通过私有无回显终端交给系统工具，不出现在命令参数、环境或配置文件中。不索取用户登录密码。
+- 保持客户端运行及来源连接，直到 Finder 完成拷贝。应用退出时释放自有剪贴板引用、卸载自建卷并停止监听；下次启动只回收本应用已退出进程遗留的卷，不处理其它磁盘和历史内容缓存。
+- 单次读取上限 1 MiB，全局待发送数据设限；选中路径元数据上限 65536 节点/16 MiB，达到后明确报错，不回退到整文件缓存。已有引用保留到来源变更或退出，避免普通剪贴板变更中断在途读取。
+- 来源切换、删除、重命名、写入及取消会使旧引用失效，请重新拷贝。Finder 目标文件的覆盖、取消与提交由 Finder 管理；写入 PFS 仍沿用目标盘写一次、完成后改名及覆盖备份保护。
+- 不能将当前 PFS 的虚拟文件粘贴回 PFS，以免同一连接读写互相等待。
+- 此桥接暂不支持 SMB 特殊名称字符 `\ : * ? " < > |`、末尾空格/点，以及大小写或 Unicode 规范化后重名的组合；明确提示重命名或使用原有拖出方式，不静默改名。
+- 本地按需读取需要同时更新 `362053534/pfsshell` 的 `APA_READ_RANGES_V1` 接口。Actions 仍从该仓库源码编译；请先推送 pfsshell 修改，再构建客户端。原有 `APASTR01` 接口和 Windows 调用不变。
+
 ## 模块
 
 `Sources/APACore`：协议编解码、原生 socket、APA 校验、网络/本地存储。
 `Sources/APANative`：原生界面、操作队列、文件面板、剪贴板和系统电源管理。
+`Sources/APAVirtualFS`：仅限本机的只读文件桥接及原生剪贴板发布。
+`Vendor/libsmb2`：用户 fork 的 Git 子模块、许可证及 `APA-CLIPBOARD.md`；由 CSMB2 target 显式启用 `APA_CLIPBOARD_BRIDGE`，其它使用者默认行为不变。
 `Tests/APACoreTests`：截断帧、中文/大文件长度、APA 损坏、双通道传输、取消、续传、下载保护、本地镜像完整生命周期。
 `Tests/HardwareProbe.swift`：默认只读的实机探针，显式 `--transfer` 创建新 UUID 目录进行 64 MiB 上传与 SHA256 回读。
 
@@ -167,3 +188,11 @@ Monterey 的通用剪贴板文件 URL 需要先有本地文件，因此旧版“
 删除未被调用的 chooseImport 与独立 exportSelected 入口。拷贝、粘贴、拖入、文件承诺拖出分别进入明确的拷贝处理方法，共享递归、冲突预检、空间检查、进度、取消和 Storage 上传/下载能力。操作日志改用“拷贝”，目标盘写一次再改名与本地覆盖备份保护不变。
 
 此次清理保持现有交互：Cmd+V 从 Finder 文件 URL 读取并拷贝到 PFS；Cmd+C/右键拷贝仍选择目标文件夹，Finder 拖出仍通过 NSFilePromiseProvider。尚未把 Cmd+C 改造成 Finder 可直接 Cmd+V 的通用文件剪贴板，也没有恢复整文件缓存。该平台边界与删除冗余入口分开记录，避免把文件承诺拖放等同于通用剪贴板支持。
+
+## Finder 接入验证（2026-12-03）
+
+在 Apple Silicon Mac 上：真实本地 PFS 镜像、正式浏览器菜单、递归中文目录/零字节文件、只读拒绝写入均通过；真实 APANet 控制/反向 TCP 数据通道的受控服务完成 6 GiB 原生文件系统拷贝，逐块及 SHA-256 核验一致。该轮监测到最高 RSS 约 157 MiB。退出后进程、挂载和监听均已回收。arm64/x86_64 Release 构建目标为 macOS 12.0。
+
+受控协议服务不是 PS2 实机，FileManager 的原生文件系统拷贝也不等于实际 Finder 菜单操作验收；实际 PS2、Monterey 和 Intel 硬件还需验收。测试不应并行占用固定数据口 45062。
+
+依赖发布顺序：先在 libsmb2 仓库推送上述固定提交，再提交并推送客户端分支（包括 `.gitmodules` 和子模块指针）。子模块不会将尚未推送的本地提交自动上传到 GitHub。

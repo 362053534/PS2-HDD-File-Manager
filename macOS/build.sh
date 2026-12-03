@@ -1,6 +1,11 @@
 #!/bin/bash
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# GitHub source ZIPs omit submodules; never silently compile a different library.
+if [[ ! -f "$ROOT/Vendor/libsmb2/include/smb2/libsmb2.h" || ! -f "$ROOT/Vendor/libsmb2/APA-CLIPBOARD.md" ]]; then
+  echo "libsmb2 依赖未初始化，请在仓库根目录运行：git submodule update --init --recursive" >&2
+  exit 1
+fi
 : "${PFSSHELL_BIN:?请指定由 362053534/pfsshell 编译的 Monterey 通用 pfsshell}"
 export MACOSX_DEPLOYMENT_TARGET=12.0
 # 工具也必须为 Monterey 通用版，不能仅降低主程序的 plist 门槛。
@@ -28,6 +33,8 @@ trap 'rm -rf "$STAGE"' EXIT
 APP="$STAGE/$APP_NAME"
 mkdir -p "$APP/Contents/MacOS/tools" "$APP/Contents/Resources"
 cp "$ROOT/Info.plist" "$APP/Contents/Info.plist"
+cp "$ROOT/THIRD-PARTY-NOTICES.txt" "$APP/Contents/Resources/"
+cp "$ROOT/Vendor/libsmb2/COPYING" "$APP/Contents/Resources/libsmb2-COPYING"
 /usr/libexec/PlistBuddy -c "Set :CFBundleExecutable $EXECUTABLE" "$APP/Contents/Info.plist"
 xcrun lipo -create "$ARM_BIN" "$INTEL_BIN" -output "$APP/Contents/MacOS/$EXECUTABLE"
 cp "$PFSSHELL_BIN" "$APP/Contents/MacOS/tools/pfsshell"

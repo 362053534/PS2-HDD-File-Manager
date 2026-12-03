@@ -6,6 +6,7 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
     let model = AppModel()
     lazy var browser = BrowserController(model:model)
     private var keyMonitor: Any?
+    private var clipboardStopped = false
     func applicationDidFinishLaunching(_ notification: Notification) {
         let menu = NSMenu(); let appItem = NSMenuItem(); menu.addItem(appItem)
         let appMenu = NSMenu(); appItem.submenu = appMenu
@@ -43,8 +44,19 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
                         try bitmap.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:output))
                     }
                     print("PASS native window: \(window.title), \(window.contentView!.bounds)")
-                    NSApp.terminate(nil)
+                    DispatchQueue.main.async { NSApp.terminate(nil) }
                 } catch { print("FAIL UI: \(error)"); exit(1) }
+                }
+            }
+        } else if let index=CommandLine.arguments.firstIndex(of:"--finder-clipboard-test"), index+1<CommandLine.arguments.count {
+            let root=URL(fileURLWithPath:CommandLine.arguments[index+1])
+            _ = Timer.scheduledTimer(withTimeInterval:0.2,repeats:true) { timer in
+                if FileManager.default.fileExists(atPath:root.appendingPathComponent("stop-finder-test").path) { timer.invalidate(); NSApp.terminate(nil) }
+            }
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.3) {
+                Task { @MainActor in
+                    do { try await self.browser.checkFinderClipboard(root) }
+                    catch { print("FAIL Finder: \(error)"); fflush(stdout); if !CommandLine.arguments.contains("--leave-finder-test-open") { NSApp.terminate(nil) } }
                 }
             }
         } else { model.scanDisks() }
@@ -71,10 +83,13 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
         else { browser.selectAllFiles(nil) }
     }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        if model.busy { model.cancel(); return false }; return true
+        NSApp.terminate(nil); return false
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if model.busy { model.cancel(); return .terminateCancel }; return .terminateNow
+        if model.busy { model.cancel(); return .terminateCancel }
+        if clipboardStopped { return .terminateNow }
+        model.shutdownClipboard { self.clipboardStopped=true; sender.reply(toApplicationShouldTerminate:true) }
+        return .terminateLater
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }
@@ -92,6 +107,8 @@ if CommandLine.arguments.contains("--run-tests") {
     do { try process.run(); process.waitUntilExit(); exit(process.terminationStatus) }
     catch { print("回归测试启动失败：\(error)"); exit(1) }
 }
+// Release only abandoned mounts owned by this application before AppKit resolves stale clipboard references.
+FinderClipboard.cleanupStaleMounts()
 let app = NSApplication.shared
 let delegate = Delegate()
 app.delegate = delegate

@@ -95,6 +95,22 @@ public final class LocalStorage: Storage {
         return "\""+value+"\""
     }
     /// The whole import shares a mount; each command must finish before the next is sent.
+    private var rangeSession: PfsRangeSession?
+    private var rangeIdentity: String?
+    public func endReadRanges() { rangeSession?.close(); rangeSession = nil; rangeIdentity = nil }
+    public func readRange(_ entry: Entry, parent: String, offset: UInt64, count: Int, cancel: Cancellation) throws -> Data {
+        guard let partition, !entry.directory else { throw APAError.message("未选择可读取的文件") }
+        let path = try Names.path(parent,entry.name)
+        let identity = partition+":"+path
+        do {
+            if rangeIdentity != identity {
+                endReadRanges()
+                rangeSession = try PfsRangeSession(tool:tool,device:device.path,partition:partition,path:path,expected:entry.size,cancel:cancel)
+                rangeIdentity = identity
+            }
+            return try rangeSession!.read(offset:offset,count:count,cancel:cancel)
+        } catch { endReadRanges(); throw error }
+    }
     public func withImportSession(_ cancel: Cancellation, _ work: () throws -> Void) throws {
         guard importSession == nil, let partition else { throw APAError.message("未选择分区或导入会话已打开") }
         try cancel.check()

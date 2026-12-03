@@ -91,9 +91,16 @@ public protocol Storage: AnyObject {
     func upload(_ local: URL, parent: String, overwrite: Bool, cancel: Cancellation, progress: (UInt64,UInt64)->Void) throws
     func download(_ entry: Entry, parent: String, to: URL, cancel: Cancellation, progress: (UInt64,UInt64)->Void) throws
     func disconnect()
+    func readRange(_ entry: Entry, parent: String, offset: UInt64, count: Int, cancel: Cancellation) throws -> Data
+    func endReadRanges()
 }
 
 public extension Storage {
+    func readRange(_ entry: Entry, parent: String, offset: UInt64, count: Int, cancel: Cancellation) throws -> Data {
+        throw APAError.message("当前来源不支持按需读取，请更新客户端及 pfsshell")
+    }
+    func endReadRanges() {}
+
     func overview(_ cancel: Cancellation, progress: ((DiskOverview)->Void)? = nil) throws -> DiskOverview {
         let layout = try self.layout(cancel)
         let result = DiskOverview(entries:layout.browsable,total:layout.total,free:layout.free,validatedLayout:layout)

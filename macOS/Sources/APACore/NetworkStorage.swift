@@ -198,6 +198,32 @@ public final class NetworkStorage: Storage {
             throw error
         }
     }
+    /// One bounded GET transaction; no destination or staging file is created.
+    public func readRange(_ entry: Entry, parent: String, offset: UInt64, count: Int, cancel: Cancellation) throws -> Data {
+        try require(2); try Names.component(entry.name)
+        guard !entry.directory, count >= 0, count <= 1024*1024, offset <= entry.size,
+              UInt64(count) <= entry.size-offset else { throw APAError.message("读取范围越界") }
+        try cancel.check()
+        if count == 0 { return Data() }
+        let listener = try TCPSocket.listener(); defer { listener.close() }
+        var data: TCPSocket?; var began = false
+        do {
+            var request = Wire(); try request.putString(parent); try request.putString(entry.name)
+            request.put(offset); request.put(UInt64(count))
+            var reply = Wire(try rpc(0x33,request.bytes,cancel)); began = true
+            let size = try reply.get(UInt64.self); try reply.finish()
+            guard size == UInt64(count) else { throw APAError.message("源文件大小已变化，请重新拷贝") }
+            data = try listener.accept(peer:host,cancel:cancel)
+            let bytes = try data!.read(count,cancel:cancel,timeout:120)
+            data?.close(); data = nil
+            try rpc(0x34,Data(),cancel,timeout:120)
+            return bytes
+        } catch {
+            data?.close(reset:true)
+            if began, control != nil { _ = try? rpc(0x35,Data(),nil,timeout:8) }
+            throw error
+        }
+    }
     public func download(_ entry: Entry, parent: String, to destination: URL, cancel: Cancellation, progress: (UInt64,UInt64)->Void) throws {
         try require(2); try Names.component(entry.name)
         let temporary = destination.deletingLastPathComponent().appendingPathComponent(".apanet-\(UUID().uuidString).part")

@@ -1,0 +1,3 @@
+[submodule "macOS/Vendor/libsmb2"]
+	path = macOS/Vendor/libsmb2
+	url = https://github.com/362053534/libsmb2.git
