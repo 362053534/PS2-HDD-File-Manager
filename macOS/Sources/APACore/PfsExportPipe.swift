@@ -21,6 +21,7 @@ public enum PfsExportPipe {
         var env = ProcessInfo.processInfo.environment; env["APA_EXPORT_STREAM_V1"] = "1"; process.environment = env
         let input = Pipe(), output = Pipe(), diagnostic = Pipe()
         process.standardInput = input; process.standardOutput = output; process.standardError = diagnostic
+        try ChildProcessPipe.protect(input.fileHandleForWriting)
         try process.run()
         try? output.fileHandleForWriting.close(); try? diagnostic.fileHandleForWriting.close(); try? input.fileHandleForReading.close()
         let tail = DiagnosticTail(), group = DispatchGroup()

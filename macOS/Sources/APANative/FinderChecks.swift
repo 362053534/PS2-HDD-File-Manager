@@ -22,6 +22,10 @@ extension BrowserController {
         try check(model.status.contains("已拷贝文件引用"),"copy command publishes native file references")
         let urls=NSPasteboard.general.readObjects(forClasses:[NSURL.self],options:[.urlReadingFileURLsOnly:true]) as? [URL] ?? []
         try check(urls.count==1,"general clipboard contains the selected directory")
+        if CommandLine.arguments.contains("--finder-cold-copy-test") {
+            print("FINDER_SOURCE \(urls[0].path)"); print("FINDER_READY_COLD"); fflush(stdout)
+            return // Metadata and references only; Finder must fetch the first data bytes.
+        }
         let output=root.appendingPathComponent("finder-output-"+UUID().uuidString,isDirectory:true)
         try FileManager.default.createDirectory(at:output,withIntermediateDirectories:false)
         let destination=output.appendingPathComponent("目录 空格")

@@ -19,6 +19,7 @@ final class PfsRangeSession {
         process.standardInput = input; process.standardOutput = output
         // Never accumulate driver output in RAM or a file.
         process.standardError = FileHandle.nullDevice
+        try ChildProcessPipe.protect(input.fileHandleForWriting)
         try process.run()
         try? input.fileHandleForReading.close(); try? output.fileHandleForWriting.close()
         do {
@@ -55,7 +56,9 @@ final class PfsRangeSession {
     func read(offset: UInt64, count: Int, cancel: Cancellation) throws -> Data {
         guard count >= 0, count <= 1024*1024, offset <= expected, UInt64(count) <= expected-offset else { throw APAError.message("读取范围越界") }
         var request = Wire(); request.put(offset); request.put(UInt64(count))
-        try cancel.check(); try input.fileHandleForWriting.write(contentsOf:request.bytes)
+        try cancel.check()
+        do { try input.fileHandleForWriting.write(contentsOf:request.bytes) }
+        catch { throw APAError.message("pfsshell 读取进程已退出或关闭输入，无法继续拷贝："+error.localizedDescription) }
         var header = Wire(try receive(8,cancel))
         guard try header.get(UInt64.self) == UInt64(count) else { throw APAError.message("按需读取长度不匹配") }
         return try receive(count,cancel)

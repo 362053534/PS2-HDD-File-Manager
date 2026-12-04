@@ -10,6 +10,7 @@ final class PfsShellSession {
     private var pending = Data()
     private var closed = false
     private var failed = false
+    private var launched = false
 
     init(tool: URL) throws {
         // Refuse an old cached tool before starting a process that cannot reply.
@@ -23,11 +24,12 @@ final class PfsShellSession {
         process.standardInput = input
         process.standardOutput = output
         process.standardError = output
+        try ChildProcessPipe.protect(input.fileHandleForWriting)
         try process.run()
+        launched = true
         // Parent must not keep a writer alive when the child exits.
         try? output.fileHandleForWriting.close()
         try? input.fileHandleForReading.close()
-        _ = fcntl(input.fileHandleForWriting.fileDescriptor,F_SETNOSIGPIPE,1)
         do {
             let (_,result) = try reply()
             guard result == "READY" else { throw APAError.message("pfsshell 共享会话握手失败") }
@@ -95,6 +97,12 @@ final class PfsShellSession {
         guard !closed else { return }
         closed = true
         try? input.fileHandleForWriting.close()
+        guard launched else {
+            try? input.fileHandleForReading.close()
+            try? output.fileHandleForWriting.close()
+            try? output.fileHandleForReading.close()
+            return
+        }
         var tail = pending; pending.removeAll()
         while true {
             let bytes = output.fileHandleForReading.availableData

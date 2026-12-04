@@ -36,6 +36,7 @@ class CheckSuite {
     static func main() {
         let tests = CoreTests()
         let cases: [(String,() throws -> Void)] = [
+            ("closed range worker reports error without SIGPIPE",tests.testRangeWorkerExitReportsErrorWithoutSIGPIPE),
             ("953728 MiB must be rejected before any write",tests.testCreateRejects953728MiBBeforeAnyWrite),
             ("existing partition name rejects creation without writes",tests.testCreateRejectsExistingPartitionBeforeAnyWrite),
             ("APA allocation geometry, 64 slots and 2TB",tests.testAllocationGeometryAndSlotLimits),

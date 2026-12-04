@@ -1,5 +1,5 @@
 libsmb2 — https://github.com/362053534/libsmb2
-Revision c8ed2ad7585bb2355c070680ec75995759202a6f
+Revision 5454691573f646e257aa3ee050ff08c019215e4e
 Upstream base: sahlberg/libsmb2 306b5ddd8d6048d9d77e1ae194b12abe617f156e
 Copyright Ronnie Sahlberg and contributors. LGPL-2.1-or-later.
 Full library source and license: macOS/Vendor/libsmb2 in the application source.

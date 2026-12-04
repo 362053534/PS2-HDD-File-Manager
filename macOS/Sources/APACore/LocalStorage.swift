@@ -11,12 +11,17 @@ public enum NativeProcess {
         let p = Process(); p.executableURL = executable; p.arguments = arguments
         p.standardOutput = log; p.standardError = log
         let pipe = Pipe(); p.standardInput = pipe
+        try ChildProcessPipe.protect(pipe.fileHandleForWriting)
         try p.run()
-        try pipe.fileHandleForWriting.write(contentsOf:Data(input.utf8)); try pipe.fileHandleForWriting.close()
+        try? pipe.fileHandleForReading.close()
+        var inputError: Error?
+        do { try pipe.fileHandleForWriting.write(contentsOf:Data(input.utf8)) } catch { inputError=error }
+        try? pipe.fileHandleForWriting.close()
         // 本地 pfsshell 写入不可强杀：完成当前文件并卸载后才响应取消。
         p.waitUntilExit()
         let data = try Data(contentsOf:output)
         guard p.terminationStatus == 0 else { throw APAError.message(String(decoding:data,as:UTF8.self)) }
+        if let inputError { throw inputError }
         return data
     }
     public static func diskInfo(_ path: String) throws -> [String:Any] {

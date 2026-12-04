@@ -10,7 +10,7 @@
 git submodule update --init --recursive
 ```
 
-`macOS/Vendor/libsmb2` 是指向 `https://github.com/362053534/libsmb2.git` 的 Git 子模块，固定到 `c8ed2ad7585bb2355c070680ec75995759202a6f`，不是复制进客户端的几百个源码文件。Actions 的 macOS checkout 同样递归初始化子模块；Windows 与 ELF job 不增加此依赖。
+`macOS/Vendor/libsmb2` 是指向 `https://github.com/362053534/libsmb2.git` 的 Git 子模块，固定到 `5454691573f646e257aa3ee050ff08c019215e4e`，不是复制进客户端的几百个源码文件。Actions 的 macOS checkout 同样递归初始化子模块；Windows 与 ELF job 不增加此依赖。
 
 安装 Apple Command Line Tools。pfsshell 必须来自 `362053534/pfsshell` 并编译为当前 CPU 架构的 Mach-O；Actions 的统一 `build.yml` 中，独立的 `mac-release` job 会编译它。
 
