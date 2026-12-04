@@ -90,12 +90,18 @@ public protocol Storage: AnyObject {
     func mutate(_ command: UInt32, _ values: [String], _ cancel: Cancellation) throws
     func upload(_ local: URL, parent: String, overwrite: Bool, cancel: Cancellation, progress: (UInt64,UInt64)->Void) throws
     func download(_ entry: Entry, parent: String, to: URL, cancel: Cancellation, progress: (UInt64,UInt64)->Void) throws
+    func download(_ entry: Entry, parent: String, to: URL, overwrite: Bool, cancel: Cancellation, progress: (UInt64,UInt64)->Void) throws
     func disconnect()
     func readRange(_ entry: Entry, parent: String, offset: UInt64, count: Int, cancel: Cancellation) throws -> Data
     func endReadRanges()
 }
 
 public extension Storage {
+    func download(_ entry: Entry, parent: String, to destination: URL, overwrite: Bool, cancel: Cancellation, progress: (UInt64,UInt64)->Void) throws {
+        guard overwrite else { throw APAError.message("当前来源不支持安全的新文件提交") }
+        try download(entry, parent: parent, to: destination, cancel: cancel, progress: progress)
+    }
+
     func readRange(_ entry: Entry, parent: String, offset: UInt64, count: Int, cancel: Cancellation) throws -> Data {
         throw APAError.message("当前来源不支持按需读取，请更新客户端及 pfsshell")
     }

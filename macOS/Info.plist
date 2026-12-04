@@ -1,16 +1,51 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>CFBundleName</key><string>APA File Manager</string>
-<key>CFBundleDisplayName</key><string>APA File Manager</string>
-<key>CFBundleIdentifier</key><string>com.fengge.apa-file-manager.mac</string>
-<key>CFBundleVersion</key><string>1.1.0</string>
-<key>CFBundleShortVersionString</key><string>1.1</string>
-<key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleExecutable</key><string>APAFileManager</string>
-<key>LSMinimumSystemVersion</key><string>12.0</string>
-<key>NSHighResolutionCapable</key><true/>
-<key>NSLocalNetworkUsageDescription</key><string>连接局域网中的 PS2 ApaNetServer 并传输文件。</string>
-<key>NSNetworkVolumesUsageDescription</key>
-<string>按需读取所选 PFS 文件，供 Finder 直接拷贝，不创建整文件缓存。</string>
-</dict></plist>
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>APA File Manager</string>
+	<key>CFBundleDisplayName</key>
+	<string>APA File Manager</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.fengge.apa-file-manager.mac</string>
+	<key>CFBundleVersion</key>
+	<string>1.1.0</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.1</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleExecutable</key>
+	<string>APAFileManager</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>12.0</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>连接局域网中的 PS2 ApaNetServer 并传输文件。</string>
+	<key>NSServices</key>
+	<array>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>粘贴 PFS 文件</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>pastePFSFiles</string>
+			<key>NSPortName</key>
+			<string>APAFileManager</string>
+			<key>NSSendFileTypes</key>
+			<array>
+				<string>public.folder</string>
+			</array>
+			<key>NSRequiredContext</key>
+			<dict>
+				<key>NSApplicationIdentifier</key>
+				<string>com.apple.finder</string>
+			</dict>
+			<key>NSServiceDescription</key>
+			<string>将客户端中拷贝的 PFS 项目直接写入选中的文件夹。</string>
+		</dict>
+	</array>
+</dict>
+</plist>

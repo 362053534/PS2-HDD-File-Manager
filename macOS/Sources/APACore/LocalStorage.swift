@@ -261,6 +261,9 @@ public final class LocalStorage: Storage {
         progress(size,size); try cancel.check()
     }
     public func download(_ entry: Entry, parent: String, to destination: URL, cancel: Cancellation, progress: (UInt64,UInt64)->Void) throws {
+        try download(entry, parent: parent, to: destination, overwrite: true, cancel: cancel, progress: progress)
+    }
+    public func download(_ entry: Entry, parent: String, to destination: URL, overwrite: Bool, cancel: Cancellation, progress: (UInt64,UInt64)->Void) throws {
         guard let partition, !entry.directory else { throw APAError.message("未选择分区或不是普通文件") }
         let remote = try Names.path(parent,entry.name)
         let temp = destination.deletingLastPathComponent().appendingPathComponent(".apa-export-\(UUID().uuidString).part")
@@ -271,7 +274,7 @@ public final class LocalStorage: Storage {
         try PfsExportPipe.copy(tool:tool,device:device.path,partition:partition,path:remote,
             to:output,expected:entry.size,cancel:cancel,progress:progress)
         try output.synchronize(); try output.close(); try cancel.check()
-        guard Darwin.rename(temp.path,destination.path) == 0 else { throw TCPSocket.failure("保存文件失败") }
+        guard Darwin.renameatx_np(AT_FDCWD,temp.path,AT_FDCWD,destination.path,overwrite ? 0 : UInt32(RENAME_EXCL)) == 0 else { throw TCPSocket.failure("保存文件失败") }
         progress(entry.size,entry.size)
     }
 }

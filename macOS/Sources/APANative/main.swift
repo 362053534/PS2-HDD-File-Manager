@@ -6,7 +6,6 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
     let model = AppModel()
     lazy var browser = BrowserController(model:model)
     private var keyMonitor: Any?
-    private var clipboardStopped = false
     func applicationDidFinishLaunching(_ notification: Notification) {
         let menu = NSMenu(); let appItem = NSMenuItem(); menu.addItem(appItem)
         let appMenu = NSMenu(); appItem.submenu = appMenu
@@ -17,6 +16,10 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
         for (title,action,key) in [("剪切",#selector(cutFiles),"x"),("拷贝",#selector(copyFiles),"c"),("粘贴",#selector(pasteFiles),"v"),("全选",#selector(selectAllFiles),"a")] {
             let item = edit.addItem(withTitle:title,action:action,keyEquivalent:key); item.target = self
         }
+        let services = NSMenu(title: "服务")
+        let servicesItem = appMenu.addItem(withTitle: "服务", action: nil, keyEquivalent: "")
+        servicesItem.submenu = services; NSApp.servicesMenu = services
+        NSApp.servicesProvider = self
         NSApp.mainMenu = menu
         let window = NSWindow(contentRect:NSRect(x:0,y:0,width:1008,height:860),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
         window.title = "PS2 HDD File Manager v1.1 — 峰哥原创，免费发布"
@@ -61,6 +64,15 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
             }
         } else { model.scanDisks() }
     }
+    @objc func pastePFSFiles(_ pasteboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
+        let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        do {
+            try model.pasteToFinder(urls)
+            window?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
+        } catch let failure {
+            error.pointee = failure.localizedDescription as NSString
+        }
+    }
     private var editing: Bool { NSApp.keyWindow?.firstResponder is NSTextView }
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if editing { return true }
@@ -87,9 +99,8 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if model.busy { model.cancel(); return .terminateCancel }
-        if clipboardStopped { return .terminateNow }
-        model.shutdownClipboard { self.clipboardStopped=true; sender.reply(toApplicationShouldTerminate:true) }
-        return .terminateLater
+        model.shutdownClipboard {}
+        return .terminateNow
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }
@@ -107,8 +118,6 @@ if CommandLine.arguments.contains("--run-tests") {
     do { try process.run(); process.waitUntilExit(); exit(process.terminationStatus) }
     catch { print("回归测试启动失败：\(error)"); exit(1) }
 }
-// Release only abandoned mounts owned by this application before AppKit resolves stale clipboard references.
-FinderClipboard.cleanupStaleMounts()
 let app = NSApplication.shared
 let delegate = Delegate()
 app.delegate = delegate

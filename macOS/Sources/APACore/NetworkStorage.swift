@@ -225,6 +225,9 @@ public final class NetworkStorage: Storage {
         }
     }
     public func download(_ entry: Entry, parent: String, to destination: URL, cancel: Cancellation, progress: (UInt64,UInt64)->Void) throws {
+        try download(entry, parent: parent, to: destination, overwrite: true, cancel: cancel, progress: progress)
+    }
+    public func download(_ entry: Entry, parent: String, to destination: URL, overwrite: Bool, cancel: Cancellation, progress: (UInt64,UInt64)->Void) throws {
         try require(2); try Names.component(entry.name)
         let temporary = destination.deletingLastPathComponent().appendingPathComponent(".apanet-\(UUID().uuidString).part")
         guard FileManager.default.createFile(atPath:temporary.path,contents:nil) else { throw APAError.message("无法创建下载临时文件") }
@@ -246,7 +249,7 @@ public final class NetworkStorage: Storage {
             data?.close(); data = nil
             try rpc(0x34,Data(),cancel,timeout:120)
             try file.synchronize(); try file.close(); try cancel.check()
-            guard Darwin.rename(temporary.path,destination.path) == 0 else { throw TCPSocket.failure("保存下载失败") }
+            guard Darwin.renameatx_np(AT_FDCWD,temporary.path,AT_FDCWD,destination.path,overwrite ? 0 : UInt32(RENAME_EXCL)) == 0 else { throw TCPSocket.failure("保存下载失败") }
             progress(total,total)
         } catch {
             data?.close(reset:true)

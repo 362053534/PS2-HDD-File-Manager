@@ -48,6 +48,18 @@ sys.exit(3 if mode=='nonzero' else 0)
             } catch { }
             XCTAssertEqual(succeeded,mode == "ok" || mode == "empty")
             XCTAssertEqual(try Data(contentsOf:destination),mode == "ok" ? payload : (mode == "empty" ? Data():original))
+            if mode == "ok" {
+                // Finder refuses a file which appears while bytes are streaming.
+                let raced = root.appendingPathComponent("race.iso")
+                var rejected = false
+                do {
+                    try local.download(Entry("游戏 空格.iso",directory:false,size:expected),parent:"/DVD",to:raced,overwrite:false,cancel:Cancellation()) { _,_ in
+                        if !FileManager.default.fileExists(atPath:raced.path) { try? original.write(to:raced) }
+                    }
+                } catch { rejected = true }
+                XCTAssertTrue(rejected)
+                XCTAssertEqual(try Data(contentsOf:raced),original)
+            }
             let contents = try FileManager.default.contentsOfDirectory(atPath:root.path)
             XCTAssertTrue(!contents.contains { $0.hasPrefix(".apa-export-") })
             if mode == "ok" || mode == "empty" { XCTAssertTrue(observedDestinationOnlyPart) }

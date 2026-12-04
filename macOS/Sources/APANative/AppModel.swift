@@ -28,11 +28,8 @@ final class AppModel: ObservableObject {
     @Published var capacity = "硬盘总计：—　未分配：—　当前分区：—　当前分区剩余：—"
     @Published var failure: String?
     private let queue = DispatchQueue(label:"com.fengge.apa.storage",qos:.userInitiated)
-    private lazy var finderClipboard = FinderClipboard(queue:queue) { [weak self] message in
-        if CommandLine.arguments.contains("--finder-clipboard-test") { print("FINDER_BACKEND_ERROR \(message)"); fflush(stdout) }
-        DispatchQueue.main.async { self?.append(message) }
-    }
-    private var clipboardURLsToPublish = [URL]()
+    private let finderClipboard = FinderClipboard()
+    private var clipboardTokenToPublish = ""
     private var storage: Storage?
     private var backends = [String:Storage]()
     private var cachedLayout: Layout?
@@ -76,7 +73,6 @@ final class AppModel: ObservableObject {
         }
     }
     func cancel() {
-        finderClipboard.cancelReads()
         let pending = pendingPromises; pendingPromises.removeAll(); promising = false
         pending.forEach { $0.cancel() }
         cancelling = true; token.cancel(); status = "正在取消（本地写入需完成当前文件并卸载）…"
@@ -377,14 +373,10 @@ final class AppModel: ObservableObject {
         return urls.filter { $0.isFileURL && FileManager.default.fileExists(atPath:$0.path) }
     }
     func paste() {
-        guard !FinderClipboard.ownsClipboard else { failure="请到 Finder 粘贴。不能将当前 PFS 的虚拟文件粘贴回 PFS。"; return }
+        guard !FinderClipboard.ownsClipboard else { failure="请在 Finder 选中目标文件夹，使用“服务 → 粘贴 PFS 文件”。"; return }
         copyLocalItemsToPfs(Self.clipboardURLs())
     }
     func copyLocalItemsToPfs(_ urls: [URL]) {
-        guard !urls.contains(where:FinderClipboard.isVirtualURL) else {
-            failure="不能将当前 PFS 的 Finder 虚拟文件粘贴回 PFS。请从原始 Mac 文件拷贝。"; return
-        }
-
         guard !busy, !urls.isEmpty else { return }
         guard let part = partition else { failure = "请先双击打开一个 PFS 分区，再拖入文件。"; return }
         let folder = path
@@ -466,20 +458,54 @@ final class AppModel: ObservableObject {
         let folder = path
         operation("正在准备拷贝文件引用…",afterSuccess:{
             do {
-                try FinderClipboard.publish(self.clipboardURLsToPublish)
-                self.status="已拷贝文件引用，请到 Finder 粘贴；保持客户端及来源连接。"
+                try FinderClipboard.publish(self.clipboardTokenToPublish)
+                self.status="已记录拷贝选择。在 Finder 选中目标文件夹，右键“服务 → 粘贴 PFS 文件”；保持客户端及来源连接。"
                 self.append(self.status)
             } catch { self.failure=error.localizedDescription; self.append(error.localizedDescription) }
         }) { c in
             let storage=try self.backend(); try storage.mount(part,c)
-            self.clipboardURLsToPublish=try self.finderClipboard.prepare(items,parent:folder,partition:part,storage:storage,cancel:c)
+            self.clipboardTokenToPublish=try self.finderClipboard.prepare(items,parent:folder,partition:part,storage:storage,cancel:c)
         }
     }
-    func shutdownClipboard(_ completion: @escaping ()->Void) {
-        busy=true
-        finderClipboard.cancelReads()
-        FinderClipboard.releaseClipboard()
-        finderClipboard.stop(completion:completion)
+    /// Native Finder Service: target is delivered by AppKit, not a URL handler,
+    /// shell command, mounted share or network listener. Selection stays in memory.
+    func pasteToFinder(_ targets: [URL]) throws {
+        guard !busy else { throw APAError.message("客户端正在操作，请完成或取消后再粘贴。") }
+        guard targets.count == 1, let destination = targets.first, destination.isFileURL else {
+            throw APAError.message("请在 Finder 中仅选中一个目标文件夹，再使用“粘贴 PFS 文件”。")
+        }
+        let values = try destination.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard values.isDirectory == true, values.isSymbolicLink != true else {
+            throw APAError.message("粘贴目标必须是普通文件夹，不能是文件或符号链接。")
+        }
+        guard let token = NSPasteboard.general.string(forType: FinderClipboard.type) else {
+            throw APAError.message("请先在 PFS 浏览器中选择项目并按 Cmd+C。")
+        }
+        // Fail before queuing, and recheck on the queue after any source mutation.
+        _ = try finderClipboard.snapshot(for: token)
+        operation("正在向 Finder 目标拷贝…", transfer: true) { c in
+            let snapshot = try self.finderClipboard.snapshot(for: token)
+            let s = snapshot.storage
+            try s.mount(snapshot.partition, c)
+            let live = try s.list(snapshot.parent, c)
+            for entry in snapshot.entries {
+                guard live.contains(entry) else { throw APAError.message("来源已变化，请刷新后重新拷贝：\(entry.name)") }
+                // Reject conflicts before writing any selected top-level item.
+                let target = destination.appendingPathComponent(entry.name)
+                guard !FileManager.default.fileExists(atPath: target.path),
+                      (try? target.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true else {
+                    throw APAError.message("目标存在同名项目：\(entry.name)。未覆盖，请改名或选择其它目录。")
+                }
+            }
+            try self.measureCopyToMac(snapshot.entries, parent: snapshot.parent, storage: s, cancel: c)
+            for entry in snapshot.entries {
+                try self.copyToMac(entry, snapshot.parent, destination, 0, storage: s, cancel: c)
+            }
+        }
+    }
+    func shutdownClipboard(_ completion: @escaping () -> Void) {
+        finderClipboard.releaseClipboard()
+        completion()
     }
     private func measureCopyToMac(_ items: [Entry], parent: String, storage s: Storage, cancel c: Cancellation, depth: Int = 0) throws {
         try c.check(); guard depth < 128 else { throw APAError.message("目录嵌套过深") }
@@ -495,7 +521,7 @@ final class AppModel: ObservableObject {
                 if entry.directory {
                     try FileManager.default.createDirectory(at:target,withIntermediateDirectories:false)
                     for child in try s.list(Names.path(remote,entry.name),c) { try copyToMac(child,Names.path(remote,entry.name),target,depth+1,storage:s,cancel:c) }
-                } else { self.lastFileDone = 0; self.fileIndex += 1; try s.download(entry,parent:remote,to:target,cancel:c) { self.progress(entry.name,$0,$1) } }
+                } else { self.lastFileDone = 0; self.fileIndex += 1; try s.download(entry,parent:remote,to:target,overwrite:false,cancel:c) { self.progress(entry.name,$0,$1) } }
             }
 
     private func nextPromise() {
