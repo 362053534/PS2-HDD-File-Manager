@@ -145,7 +145,7 @@ final class BrowserController: NSViewController, NSTableViewDataSource, NSTableV
         ip.placeholderString = "PS2 ApaNetServer IP，例如 192.168.1.10"; ip.stringValue = model.host
         ip.widthAnchor.constraint(equalToConstant:170).isActive = true
         let networkRow = row([NSTextField(labelWithString:"ApaNetServer："),ip,button("连接 ApaNetServer",#selector(connect)),button("断开 ApaNetServer",#selector(disconnect)),spacer()])
-        let ejectRow = row([button("安全弹出硬盘",#selector(eject)),spacer()])
+        let ejectRow = row([button("安全弹出硬盘",#selector(eject)),button("清理文件缓存",#selector(clearFileCache)),spacer()])
         capacity.font = .systemFont(ofSize:12); capacity.lineBreakMode = .byTruncatingTail
         system.target = self; system.action = #selector(toggleSystem)
         path.isEditable = false; path.isSelectable = true; path.lineBreakMode = .byTruncatingMiddle
@@ -301,6 +301,17 @@ final class BrowserController: NSViewController, NSTableViewDataSource, NSTableV
     @objc private func connect() { model.host = ip.stringValue; model.connect() }
     @objc private func disconnect() { model.disconnect() }
     @objc private func eject() { model.eject() }
+    @objc private func clearFileCache() {
+        guard !model.busy else { return }
+        let alert = NSAlert()
+        alert.messageText = "清理文件缓存？"
+        alert.informativeText = "请先确认 Finder 中的粘贴已完成或已取消。\n清理会删除本应用为 PFS 拷贝准备的缓存，并使相关剪贴板文件失效；不会删除 PFS 原文件、Mac 原始文件或已粘贴的文件。"
+        alert.addButton(withTitle: "清理"); alert.addButton(withTitle: "取消")
+        guard let window = view.window else { return }
+        alert.beginSheetModal(for: window) { [weak self] response in
+            if response == .alertFirstButtonReturn { self?.model.clearFileCache() }
+        }
+    }
     @objc private func up() { model.up() }
     @objc private func cancel() { model.cancel() }
     @objc private func toggleSystem() { model.setShowSystem(system.state == .on); render() }

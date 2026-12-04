@@ -56,6 +56,11 @@ extension BrowserController {
         model.busy = true; model.transfer = true; render()
         try check(contextMenu().items.allSatisfy { !$0.isEnabled },"busy state disables context actions")
         try check(!source.isEnabled && !system.isEnabled,"busy state disables source and system controls")
+        func findClear(_ view: NSView) -> NSButton? {
+            if let button = view as? NSButton, button.title == "清理文件缓存" { return button }
+            return view.subviews.lazy.compactMap { findClear($0) }.first
+        }
+        try check(findClear(view)?.isEnabled == false, "file cache cleanup is disabled during transfers")
         try check(!progress.isHidden,"transfer progress visible")
         model.busy = false; model.transfer = false; render()
         try check(progress.isHidden,"idle transfer progress hidden")
